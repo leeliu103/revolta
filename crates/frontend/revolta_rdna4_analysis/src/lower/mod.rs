@@ -1,0 +1,327 @@
+//! Lowering parsed RDNA 4 assembly into typed instructions for symbolic execution.
+
+use std::fmt;
+
+use id_collections::IdVec;
+
+use crate::frontend::ast::{Instruction, Kernel, Operand, RegFile};
+use crate::ir::{
+    self, GlobalAddress, GlobalLoadDst, GlobalStoreSrc, LoweredInstr, LoweredKernel, ScalarLoadDst,
+    Sgpr, Vgpr, Vop3Src,
+};
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum LowerError {
+    UnsupportedTarget {
+        target: String,
+    },
+    Instruction {
+        /// Zero-based index in the parsed kernel body.
+        index: usize,
+        opcode: String,
+        reason: &'static str,
+    },
+}
+
+impl fmt::Display for LowerError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnsupportedTarget { target } => write!(f, "unsupported target {target:?}"),
+            Self::Instruction {
+                index,
+                opcode,
+                reason,
+            } => {
+                write!(f, "instruction {index} ({opcode}): {reason}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for LowerError {}
+
+/// Lower a parsed kernel into typed instructions, preserving order and launch metadata.
+/// Return `LowerError` for unsupported targets, instructions, or operand forms.
+pub fn lower_kernel(kernel: &Kernel) -> Result<LoweredKernel, LowerError> {
+    if !targets_gfx1201(&kernel.target) {
+        return Err(LowerError::UnsupportedTarget {
+            target: kernel.target.clone(),
+        });
+    }
+    let instructions = kernel
+        .instructions
+        .iter()
+        .enumerate()
+        .map(|(index, instruction)| {
+            lower_instruction(instruction).map_err(|reason| LowerError::Instruction {
+                index,
+                opcode: instruction.opcode.clone(),
+                reason,
+            })
+        })
+        .collect::<Result<_, _>>()?;
+    Ok(LoweredKernel {
+        name: kernel.name.clone(),
+        target: kernel.target.clone(),
+        instructions: IdVec::from_vec(instructions),
+        descriptor: kernel.descriptor.clone(),
+    })
+}
+
+/// Whether an `.amdgcn_target` names gfx1201, with any target features. Clang leaves the
+/// triple's environment empty; MLIR-based compilers spell it `unknown`.
+pub(crate) fn targets_gfx1201(target: &str) -> bool {
+    matches!(
+        target.split(':').next(),
+        Some("amdgcn-amd-amdhsa--gfx1201" | "amdgcn-amd-amdhsa-unknown-gfx1201")
+    )
+}
+
+/// What lowering reports for an opcode it does not know.
+const UNKNOWN_OPCODE: &str = "unsupported instruction";
+
+fn lower_instruction(instruction: &Instruction) -> Result<LoweredInstr, &'static str> {
+    use LoweredInstr::*;
+    match (instruction.opcode.as_str(), instruction.operands.as_slice()) {
+        ("s_load_b128", [dst, base, offset]) => lower_scalar_load(
+            sgprs(dst)
+                .map(ScalarLoadDst::B128)
+                .ok_or("expected an aligned four-SGPR destination")?,
+            base,
+            offset,
+        ),
+        ("v_lshlrev_b32_e32", operands) => lower_bin_op(ir::BinOp::LShlRev32, operands),
+        ("global_load_b32", [dst, vaddr, saddr]) => Ok(GlobalLoad {
+            dst: GlobalLoadDst::B32(vgpr(dst).ok_or("expected one destination VGPR")?),
+            address: global_address(vaddr, saddr)?,
+        }),
+        ("global_store_b32", [vaddr, src, saddr]) => Ok(GlobalStore {
+            src: GlobalStoreSrc::B32(vgpr(src).ok_or("expected one source VGPR")?),
+            address: global_address(vaddr, saddr)?,
+        }),
+        // RDNA 4's S_WAIT_LOADCNT reads SIMM16[5:0] and S_WAIT_KMCNT reads SIMM16[4:0].
+        ("s_wait_loadcnt", [count]) => Ok(WaitCnt {
+            loadcnt: Some(wait_count(count, 63)?),
+            kmcnt: None,
+        }),
+        ("s_wait_kmcnt", [count]) => Ok(WaitCnt {
+            loadcnt: None,
+            kmcnt: Some(wait_count(count, 31)?),
+        }),
+        ("s_endpgm", []) => Ok(EndPgm),
+        (
+            "s_load_b128" | "global_load_b32" | "global_store_b32" | "s_wait_loadcnt"
+            | "s_wait_kmcnt" | "s_endpgm",
+            _,
+        ) => Err("unsupported operand count"),
+        _ => Err(UNKNOWN_OPCODE),
+    }
+}
+
+fn lower_scalar_load(
+    dst: ScalarLoadDst,
+    base: &Operand,
+    offset: &Operand,
+) -> Result<LoweredInstr, &'static str> {
+    Ok(LoweredInstr::ScalarLoad {
+        dst,
+        base: sgprs(base).ok_or("expected an aligned SGPR base pair")?,
+        // RDNA 4's SMEM IOFFSET has 24 bits.
+        offset: immediate(offset, 0x7fffff).ok_or("expected a nonnegative 23-bit byte offset")?,
+    })
+}
+
+/// Each source is a register or a constant.
+fn lower_bin_op(op: ir::BinOp, operands: &[Operand]) -> Result<LoweredInstr, &'static str> {
+    let [dst, src0, src1] = operands else {
+        return Err("unsupported operand count");
+    };
+    Ok(LoweredInstr::BinOp {
+        op,
+        dst: vgpr(dst).ok_or("expected one destination VGPR")?,
+        src0: vop3_src(src0).ok_or("expected a VGPR, an SGPR or a constant first source")?,
+        src1: vop3_src(src1).ok_or("expected a VGPR, an SGPR or a constant second source")?,
+    })
+}
+
+fn global_address(vaddr: &Operand, saddr: &Operand) -> Result<GlobalAddress, &'static str> {
+    Ok(GlobalAddress {
+        vaddr: vgpr(vaddr).ok_or("expected one address VGPR")?,
+        saddr: sgprs(saddr).ok_or("expected an aligned SGPR base pair")?,
+    })
+}
+
+fn wait_count(operand: &Operand, max: u32) -> Result<u8, &'static str> {
+    immediate(operand, max)
+        .map(|count| count as u8)
+        .ok_or("unsupported wait counter or value")
+}
+
+/// RDNA 4 has SGPRs s0 to s105; a 64-bit tuple starts at an even register and a wider one at a
+/// multiple of four.
+fn sgprs<const N: usize>(operand: &Operand) -> Option<[Sgpr; N]> {
+    let Operand::Reg {
+        file: RegFile::Scalar,
+        first,
+        last,
+    } = operand
+    else {
+        return None;
+    };
+    let alignment = N.min(4) as u32;
+    if last.checked_sub(*first)? != N as u32 - 1 || *first % alignment != 0 || *last > 105 {
+        return None;
+    }
+    Some(std::array::from_fn(|i| Sgpr((*first + i as u32) as u8)))
+}
+
+fn sgpr(operand: &Operand) -> Option<Sgpr> {
+    sgprs(operand).map(|[reg]| reg)
+}
+
+fn vgpr(operand: &Operand) -> Option<Vgpr> {
+    match *operand {
+        Operand::Reg {
+            file: RegFile::Vector,
+            first,
+            last,
+        } if first == last => u8::try_from(first).ok().map(Vgpr),
+        _ => None,
+    }
+}
+
+fn vop3_src(operand: &Operand) -> Option<Vop3Src> {
+    word(operand)
+        .map(Vop3Src::Inline)
+        .or_else(|| vgpr(operand).map(Vop3Src::Vgpr))
+        .or_else(|| sgpr(operand).map(Vop3Src::Sgpr))
+}
+
+/// A 32-bit literal is its bits; a negative one is an inline constant in two's complement.
+fn word(operand: &Operand) -> Option<u32> {
+    match operand {
+        Operand::Imm(value) if (i64::from(i32::MIN)..=i64::from(u32::MAX)).contains(value) => {
+            Some(*value as u32)
+        }
+        _ => None,
+    }
+}
+
+fn immediate(operand: &Operand, max: u32) -> Option<u32> {
+    match operand {
+        Operand::Imm(value) if (0..=i64::from(max)).contains(value) => Some(*value as u32),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::frontend::parse::parse_kernel;
+    use LoweredInstr::*;
+
+    const COPY: &str = include_str!("../../../../revolta_pipeline/tests/rdna4/success/copy.s");
+
+    fn lower(source: &str) -> Result<LoweredKernel, LowerError> {
+        lower_kernel(&parse_kernel(source, "copy").unwrap())
+    }
+
+    fn instruction_error(source: &str) -> (usize, String, &'static str) {
+        match lower(source).unwrap_err() {
+            LowerError::Instruction {
+                index,
+                opcode,
+                reason,
+            } => (index, opcode, reason),
+            error => panic!("expected an instruction error, found {error}"),
+        }
+    }
+
+    #[test]
+    fn lowers_the_compiled_copy_kernel() {
+        let kernel = lower(COPY).unwrap();
+        let pointers = [Sgpr(0), Sgpr(1)];
+
+        assert_eq!(
+            kernel.instructions.as_slice(),
+            [
+                ScalarLoad {
+                    dst: ScalarLoadDst::B128([Sgpr(0), Sgpr(1), Sgpr(2), Sgpr(3)]),
+                    base: pointers,
+                    offset: 0,
+                },
+                BinOp {
+                    op: ir::BinOp::LShlRev32,
+                    dst: Vgpr(0),
+                    src0: Vop3Src::Inline(2),
+                    src1: Vop3Src::Vgpr(Vgpr(0)),
+                },
+                WaitCnt {
+                    loadcnt: None,
+                    kmcnt: Some(0),
+                },
+                GlobalLoad {
+                    dst: GlobalLoadDst::B32(Vgpr(1)),
+                    address: GlobalAddress {
+                        vaddr: Vgpr(0),
+                        saddr: pointers,
+                    },
+                },
+                WaitCnt {
+                    loadcnt: Some(0),
+                    kmcnt: None,
+                },
+                GlobalStore {
+                    src: GlobalStoreSrc::B32(Vgpr(1)),
+                    address: GlobalAddress {
+                        vaddr: Vgpr(0),
+                        saddr: [Sgpr(2), Sgpr(3)],
+                    },
+                },
+                EndPgm,
+            ]
+        );
+    }
+
+    #[test]
+    fn rejects_other_targets() {
+        let gfx950 = COPY.replace("gfx1201", "gfx950");
+
+        assert_eq!(
+            lower(&gfx950).unwrap_err(),
+            LowerError::UnsupportedTarget {
+                target: "amdgcn-amd-amdhsa--gfx950".into()
+            }
+        );
+    }
+
+    #[test]
+    fn rejects_what_it_cannot_lower() {
+        let with = |from: &str, to: &str| COPY.replace(from, to);
+
+        assert_eq!(
+            instruction_error(&with("s_wait_loadcnt 0x0", "s_wait_storecnt 0x0")),
+            (4, "s_wait_storecnt".into(), "unsupported instruction")
+        );
+        assert_eq!(
+            instruction_error(&with("s_wait_kmcnt 0x0", "s_wait_kmcnt 0x20")),
+            (
+                2,
+                "s_wait_kmcnt".into(),
+                "unsupported wait counter or value"
+            )
+        );
+        assert_eq!(
+            instruction_error(&with("s_load_b128 s[0:3]", "s_load_b128 s[1:4]")),
+            (
+                0,
+                "s_load_b128".into(),
+                "expected an aligned four-SGPR destination"
+            )
+        );
+        assert_eq!(
+            instruction_error(&with("global_load_b32 v1, v0", "global_load_b32 v1")),
+            (3, "global_load_b32".into(), "unsupported operand count")
+        );
+    }
+}
