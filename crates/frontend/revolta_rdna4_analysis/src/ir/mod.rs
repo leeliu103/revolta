@@ -1,0 +1,96 @@
+//! Typed RDNA 4 instructions between lowering and execution.
+
+use std::collections::BTreeMap;
+
+use id_collections::{IdVec, id_type};
+
+/// An instruction's position in its kernel body.
+#[id_type]
+pub struct InstrId(pub u32);
+
+#[derive(Debug, Clone)]
+pub struct LoweredKernel {
+    pub name: String,
+    pub target: String,
+    pub instructions: IdVec<InstrId, LoweredInstr>,
+    pub descriptor: BTreeMap<String, u64>,
+}
+
+/// A physical 32-bit scalar register; tuples retain their constituent registers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Sgpr(pub u8);
+
+/// A physical 32-bit vector register, with a separate value in each lane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Vgpr(pub u8);
+
+/// A VOP3 source: a VGPR, an SGPR, or a constant whose 32 bits are the operand.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Vop3Src {
+    Vgpr(Vgpr),
+    Sgpr(Sgpr),
+    Inline(u32),
+}
+
+/// The SGPRs a scalar load writes, one per 32 bits: an aligned tuple of four.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScalarLoadDst {
+    B128([Sgpr; 4]),
+}
+
+/// The VGPRs a global load writes, one per 32 bits: a single VGPR.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GlobalLoadDst {
+    B32(Vgpr),
+}
+
+/// The VGPRs a global store reads, one per 32 bits: a single VGPR.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GlobalStoreSrc {
+    B32(Vgpr),
+}
+
+/// A global instruction's address in each lane: an SGPR-pair base plus a 32-bit VGPR offset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GlobalAddress {
+    pub vaddr: Vgpr,
+    pub saddr: [Sgpr; 2],
+}
+
+/// A VOP2 operation of two sources, which reads its operands as words. Shifts use the count's
+/// low five bits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BinOp {
+    /// `src1 << src0`.
+    LShlRev32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LoweredInstr {
+    ScalarLoad {
+        dst: ScalarLoadDst,
+        base: [Sgpr; 2],
+        offset: u32,
+    },
+    /// `dst = src0 op src1` in each lane.
+    BinOp {
+        op: BinOp,
+        dst: Vgpr,
+        src0: Vop3Src,
+        src1: Vop3Src,
+    },
+    GlobalLoad {
+        dst: GlobalLoadDst,
+        address: GlobalAddress,
+    },
+    GlobalStore {
+        src: GlobalStoreSrc,
+        address: GlobalAddress,
+    },
+    /// An omitted counter is unconstrained, not an implicit wait for zero.
+    WaitCnt {
+        loadcnt: Option<u8>,
+        kmcnt: Option<u8>,
+    },
+    EndPgm,
+}
