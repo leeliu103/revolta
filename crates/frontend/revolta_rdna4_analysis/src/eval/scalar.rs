@@ -6,7 +6,7 @@ use super::wave::WaveId;
 use super::{EvalError, Interpreter};
 
 /// Read-only kernel argument bytes at a concrete device address.
-pub(super) struct KernargBuffer<'a> {
+pub struct KernargBuffer<'a> {
     pub address: u64,
     pub bytes: &'a [u8],
 }

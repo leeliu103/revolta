@@ -13,6 +13,7 @@ pub enum EvalError {
     InvalidAddressRegister(Sgpr),
     AddressOverflow,
     KernargRead { address: u64 },
+    GlobalRead { address: u64 },
     UnsupportedInstruction,
     Launch { message: String },
 }
@@ -45,6 +46,12 @@ impl fmt::Display for EvalError {
                 write!(
                     f,
                     "scalar read at {address:#x} is outside the kernel argument buffer"
+                )
+            }
+            Self::GlobalRead { address } => {
+                write!(
+                    f,
+                    "4-byte read at {address:#x} is not an element of an input array"
                 )
             }
             Self::UnsupportedInstruction => write!(f, "unsupported instruction"),
