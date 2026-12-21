@@ -6,9 +6,10 @@ use id_collections::id_type;
 use revolta_expr::arithmetic::encoding::{self, FloatFormat};
 use revolta_expr::symbolic_full::{ExprArena, ExprId};
 
-use crate::ir::{InstrId, Sgpr, Vgpr, Vop3Src};
+use crate::ir::{GlobalAddress, InstrId, Sgpr, Vgpr, Vop3Src};
 
 use super::EvalError;
+use super::global::GlobalMemory;
 
 /// The lanes of a wave: gfx1201 compute kernels run 32-lane waves (`wavefront_size32`).
 pub(crate) const LANES: usize = 32;
@@ -29,6 +30,9 @@ pub struct WaveState {
     /// The destinations of each scalar load `kmcnt` counts that no wait has completed, oldest
     /// first.
     pub km_in_flight: VecDeque<Vec<Sgpr>>,
+    /// The destinations of each vector load `loadcnt` counts that no wait has completed, oldest
+    /// first.
+    pub load_in_flight: VecDeque<Vec<Vgpr>>,
 }
 
 impl WaveState {
@@ -38,6 +42,7 @@ impl WaveState {
             pc: InstrId(0),
             registers,
             km_in_flight: VecDeque::new(),
+            load_in_flight: VecDeque::new(),
         }
     }
 }
@@ -168,10 +173,102 @@ impl WaveRegisters {
         }
     }
 
+    /// The address `lane` accesses in a global instruction: an SGPR-pair base plus a 32-bit
+    /// VGPR offset, which gfx1201 zero-extends.
+    pub fn global_address(
+        &self,
+        arena: &ExprArena,
+        lane: usize,
+        address: GlobalAddress,
+    ) -> Result<u64, EvalError> {
+        let base = self.read_concrete_address(arena, address.saddr)?;
+        let offset = self.read_concrete_address_vgpr(arena, lane, address.vaddr)?;
+        base.checked_add(u64::from(offset))
+            .ok_or(EvalError::AddressOverflow)
+    }
+
+    /// `lane`'s concrete 32-bit word in an address VGPR.
+    pub fn read_concrete_address_vgpr(
+        &self,
+        arena: &ExprArena,
+        lane: usize,
+        reg: Vgpr,
+    ) -> Result<u32, EvalError> {
+        let value = self.read_vgpr(lane, reg)?;
+        concrete_word(arena, value).ok_or(EvalError::InvalidAddressVgpr { lane, reg })
+    }
+
     /// Write a vector register in one lane unless a load is still writing to the register.
     pub fn write_vgpr(&mut self, lane: usize, reg: Vgpr, value: ExprId) -> Result<(), EvalError> {
         self.check_vector_destination(lane, reg)?;
         self.vector[lane].values[usize::from(reg.0)] = RegValue::Ready(value);
+        Ok(())
+    }
+
+    /// Load one input word per register of `dst` from consecutive addresses, keeping the results
+    /// unreadable until a wait establishes the load's completion.
+    pub fn global_load(
+        &mut self,
+        arena: &mut ExprArena,
+        global: &GlobalMemory,
+        lane: usize,
+        dst: &[Vgpr],
+        address: GlobalAddress,
+    ) -> Result<(), EvalError> {
+        let start = self.global_address(arena, lane, address)?;
+        let mut values = Vec::with_capacity(dst.len());
+        for i in 0..dst.len() as u64 {
+            let word_address = start.checked_add(4 * i).ok_or(EvalError::AddressOverflow)?;
+            values.push(global.load_dword(word_address, arena)?);
+        }
+        self.start_vector_load(lane, dst, &values)
+    }
+
+    /// Give each register of `dst` its loaded value, unreadable until a wait establishes the
+    /// load's completion.
+    pub fn start_vector_load(
+        &mut self,
+        lane: usize,
+        dst: &[Vgpr],
+        values: &[ExprId],
+    ) -> Result<(), EvalError> {
+        // Check every destination before changing any register.
+        for &reg in dst {
+            self.check_vector_destination(lane, reg)?;
+        }
+
+        for (&reg, &value) in dst.iter().zip(values) {
+            self.vector[lane].values[usize::from(reg.0)] = RegValue::Pending(value);
+        }
+        Ok(())
+    }
+
+    /// A completed vector load makes `dst` readable in every lane.
+    pub fn finish_vector_load(&mut self, dst: &[Vgpr]) {
+        for lane in &mut self.vector {
+            for reg in dst {
+                let value = &mut lane.values[usize::from(reg.0)];
+                if let RegValue::Pending(loaded) = *value {
+                    *value = RegValue::Ready(loaded);
+                }
+            }
+        }
+    }
+
+    /// Store the word of each register of `src` to consecutive addresses.
+    pub fn global_store(
+        &self,
+        arena: &mut ExprArena,
+        global: &mut GlobalMemory,
+        lane: usize,
+        src: &[Vgpr],
+        address: GlobalAddress,
+    ) -> Result<(), EvalError> {
+        let start = self.global_address(arena, lane, address)?;
+        for (i, &reg) in (0u64..).zip(src) {
+            let word_address = start.checked_add(4 * i).ok_or(EvalError::AddressOverflow)?;
+            global.store_dword(word_address, self.read_vgpr(lane, reg)?, arena)?;
+        }
         Ok(())
     }
 

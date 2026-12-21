@@ -12,6 +12,7 @@ pub enum EvalError {
     PendingSgpr(Sgpr),
     PendingVgpr { lane: usize, reg: Vgpr },
     InvalidAddressRegister(Sgpr),
+    InvalidAddressVgpr { lane: usize, reg: Vgpr },
     AddressOverflow,
     KernargRead { address: u64 },
     GlobalRead { address: u64 },
@@ -47,6 +48,13 @@ impl fmt::Display for EvalError {
                 write!(
                     f,
                     "address register s{} must contain a concrete 32-bit word",
+                    reg.0
+                )
+            }
+            Self::InvalidAddressVgpr { lane, reg } => {
+                write!(
+                    f,
+                    "address register v{} in lane {lane} must contain a concrete 32-bit word",
                     reg.0
                 )
             }

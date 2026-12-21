@@ -7,6 +7,7 @@ use crate::ir::{LoweredInstr, LoweredKernel};
 
 use super::EvalError;
 use super::arithm::evaluate_bin_op;
+use super::global::{ArrayDef, GlobalMemory};
 use super::launch::{WorkgroupLaunch, initialize_waves};
 use super::scalar::KernargBuffer;
 use super::wave::{LANES, WaveId, WaveState};
@@ -16,16 +17,18 @@ use super::wave::{LANES, WaveId, WaveState};
 pub struct Interpreter<'a> {
     pub(super) arena: ExprArena,
     pub(super) kernarg: KernargBuffer<'a>,
+    pub(super) global: GlobalMemory,
     pub(super) waves: IdVec<WaveId, WaveState>,
 }
 
 impl<'a> Interpreter<'a> {
     /// Launch the selected workgroup with `kernarg` as the argument buffer at
-    /// `launch.kernarg_address`.
+    /// `launch.kernarg_address` and `arrays` in global memory.
     pub fn new(
         kernel: &LoweredKernel,
         launch: &WorkgroupLaunch,
         kernarg: &'a [u8],
+        arrays: &[ArrayDef],
     ) -> Result<Self, EvalError> {
         let mut arena = ExprArena::new();
         let waves = initialize_waves(kernel, launch, &mut arena)?;
@@ -33,10 +36,12 @@ impl<'a> Interpreter<'a> {
             address: launch.kernarg_address,
             bytes: kernarg,
         };
+        let global = GlobalMemory::new(arrays, &kernarg, &mut arena)?;
 
         Ok(Self {
             arena,
             kernarg,
+            global,
             waves,
         })
     }
@@ -49,16 +54,23 @@ impl<'a> Interpreter<'a> {
     ) -> Result<(), EvalError> {
         match instruction {
             LoweredInstr::ScalarLoad { .. } => self.execute_scalar(wave, instruction),
-            LoweredInstr::BinOp { .. } => {
+            LoweredInstr::BinOp { .. }
+            | LoweredInstr::GlobalLoad { .. }
+            | LoweredInstr::GlobalStore { .. } => {
                 for lane in 0..LANES {
                     self.execute_lane(wave, lane, instruction)?;
                 }
+
+                // The wave counts a load once, whatever its lanes.
+                if let LoweredInstr::GlobalLoad { dst, .. } = instruction {
+                    let load = dst.regs().to_vec();
+                    self.waves[wave].load_in_flight.push_back(load);
+                }
                 Ok(())
             }
-            LoweredInstr::GlobalLoad { .. }
-            | LoweredInstr::GlobalStore { .. }
-            | LoweredInstr::WaitCnt { .. }
-            | LoweredInstr::EndPgm => Err(EvalError::UnsupportedInstruction),
+            LoweredInstr::WaitCnt { .. } | LoweredInstr::EndPgm => {
+                Err(EvalError::UnsupportedInstruction)
+            }
         }
     }
 
@@ -80,7 +92,27 @@ impl<'a> Interpreter<'a> {
                 let result = evaluate_bin_op(&mut self.arena, registers, lane, *op, *src0, *src1)?;
                 registers.write_vgpr(lane, *dst, result)
             }
+            LoweredInstr::GlobalLoad { dst, address } => {
+                registers.global_load(&mut self.arena, &self.global, lane, dst.regs(), *address)
+            }
+            LoweredInstr::GlobalStore { src, address } => registers.global_store(
+                &mut self.arena,
+                &mut self.global,
+                lane,
+                &src.regs(),
+                *address,
+            ),
             _ => Err(EvalError::UnsupportedInstruction),
+        }
+    }
+
+    /// `s_wait_loadcnt outstanding`: every vector load but the last `outstanding` completes, in
+    /// issue order.
+    pub(super) fn wait_load(&mut self, wave: WaveId, outstanding: usize) {
+        let state = &mut self.waves[wave];
+        let completed = state.load_in_flight.len().saturating_sub(outstanding);
+        for dst in state.load_in_flight.drain(..completed) {
+            state.registers.finish_vector_load(&dst);
         }
     }
 
@@ -98,33 +130,147 @@ impl<'a> Interpreter<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::eval::ArrayKind;
     use crate::frontend::parse::parse_kernel;
     use crate::ir::Vgpr;
     use crate::lower::lower_kernel;
 
     const COPY: &str = include_str!("../../../../revolta_pipeline/tests/rdna4/success/copy.s");
 
+    /// The second wave holds work-items 32 to 63.
+    const WAVE: WaveId = WaveId(1);
+    const LAUNCH: WorkgroupLaunch = WorkgroupLaunch {
+        kernarg_address: 0x1000,
+        workgroup_size: (64, 1, 1),
+        workgroup_id: (0, 0, 0),
+        grid_size: (1, 1, 1),
+    };
+
+    /// The copy kernel's arguments: the addresses of `in`, 0x2000, and of `out`, 0x3000.
+    const KERNARG: [u8; 16] = [0, 0x20, 0, 0, 0, 0, 0, 0, 0, 0x30, 0, 0, 0, 0, 0, 0];
+
+    fn arrays(len: u64) -> [ArrayDef; 2] {
+        let array = |name: &str, base, kind| ArrayDef {
+            name: name.into(),
+            base,
+            len,
+            kind,
+        };
+        [
+            array("in", 0x2000, ArrayKind::Input),
+            array("out", 0x3000, ArrayKind::Output),
+        ]
+    }
+
+    fn lower(source: &str) -> LoweredKernel {
+        lower_kernel(&parse_kernel(source, "copy").unwrap()).unwrap()
+    }
+
+    /// Execute the instructions at `steps` in the second wave.
+    fn run(
+        interp: &mut Interpreter,
+        kernel: &LoweredKernel,
+        steps: &[usize],
+    ) -> Result<(), EvalError> {
+        let instructions = kernel.instructions.as_slice();
+        steps
+            .iter()
+            .try_for_each(|&step| match &instructions[step] {
+                wait @ LoweredInstr::WaitCnt { .. } => interp.execute_scalar(WAVE, wait),
+                instruction => interp.execute_value(WAVE, instruction),
+            })
+    }
+
+    /// `reg` in `lane` of the second wave: its printed value, or why it cannot be read.
+    fn vgpr(interp: &Interpreter, lane: usize, reg: u8) -> Result<String, EvalError> {
+        let value = interp.waves[WAVE].registers.read_vgpr(lane, Vgpr(reg))?;
+        Ok(interp.arena.display_expr(value))
+    }
+
     #[test]
     fn the_shift_turns_each_work_item_id_into_a_byte_offset() {
-        let kernel = lower_kernel(&parse_kernel(COPY, "copy").unwrap()).unwrap();
-        let launch = WorkgroupLaunch {
-            kernarg_address: 0x1000,
-            workgroup_size: (64, 1, 1),
-            workgroup_id: (0, 0, 0),
-            grid_size: (1, 1, 1),
-        };
-        let mut interp = Interpreter::new(&kernel, &launch, &[0; 16]).unwrap();
-        let shift = &kernel.instructions.as_slice()[1];
+        let kernel = lower(COPY);
+        let mut interp = Interpreter::new(&kernel, &LAUNCH, &KERNARG, &[]).unwrap();
 
-        // The second wave holds work-items 32 to 63.
-        let wave = WaveId(1);
-        interp.execute_value(wave, shift).unwrap();
+        run(&mut interp, &kernel, &[1]).unwrap();
         let offset = |lane| {
-            let registers = &interp.waves[wave].registers;
-            let value = registers.read_vgpr(lane, Vgpr(0)).unwrap();
-            interp.arena.as_int_const(value)
+            let value = interp.waves[WAVE].registers.read_vgpr(lane, Vgpr(0));
+            interp.arena.as_int_const(value.unwrap())
         };
 
         assert_eq!([offset(0), offset(31)], [Some(128), Some(252)]);
+    }
+
+    #[test]
+    fn copies_each_input_element_to_the_output() {
+        let kernel = lower(COPY);
+        let mut interp = Interpreter::new(&kernel, &LAUNCH, &KERNARG, &arrays(64)).unwrap();
+
+        // Up to the load, whose destination v1 is pending.
+        run(&mut interp, &kernel, &[0, 1, 2, 3]).unwrap();
+        let pending = EvalError::PendingVgpr {
+            lane: 0,
+            reg: Vgpr(1),
+        };
+        assert_eq!(vgpr(&interp, 0, 1), Err(pending));
+
+        // The wait, then the store.
+        run(&mut interp, &kernel, &[4, 5]).unwrap();
+        assert_eq!(vgpr(&interp, 0, 1).unwrap(), "in[32]");
+
+        let outputs = interp.global.outputs(&interp.arena);
+        let [(name, elements)] = outputs.as_slice() else {
+            panic!("expected one output array, found {outputs:?}");
+        };
+        let element = |i: usize| (elements[i].0, interp.arena.display_expr(elements[i].1));
+        assert_eq!((name.as_str(), elements.len()), ("out", 32));
+        assert_eq!(element(0), (32, "in[32]".to_owned()));
+        assert_eq!(element(31), (63, "in[63]".to_owned()));
+    }
+
+    #[test]
+    fn a_partial_wait_completes_the_oldest_loads() {
+        let load = "global_load_b32 v1, v0, s[0:1]";
+        let two_loads = COPY
+            .replace(
+                load,
+                "global_load_b32 v1, v0, s[0:1]\n\tglobal_load_b32 v2, v0, s[0:1]",
+            )
+            .replace("s_wait_loadcnt 0x0", "s_wait_loadcnt 0x1");
+        let kernel = lower(&two_loads);
+        let mut interp = Interpreter::new(&kernel, &LAUNCH, &KERNARG, &arrays(64)).unwrap();
+
+        run(&mut interp, &kernel, &[0, 1, 2, 3, 4, 5]).unwrap();
+        let pending = EvalError::PendingVgpr {
+            lane: 31,
+            reg: Vgpr(2),
+        };
+
+        assert_eq!(vgpr(&interp, 31, 1).unwrap(), "in[63]");
+        assert_eq!(vgpr(&interp, 31, 2), Err(pending));
+    }
+
+    #[test]
+    fn rejects_loads_and_stores_it_cannot_execute() {
+        let kernel = lower(COPY);
+        let outcome = |len, steps: &[usize]| {
+            let mut interp = Interpreter::new(&kernel, &LAUNCH, &KERNARG, &arrays(len)).unwrap();
+            run(&mut interp, &kernel, steps)
+        };
+
+        // Without the wait, the store reads the load's pending destination.
+        let pending = EvalError::PendingVgpr {
+            lane: 0,
+            reg: Vgpr(1),
+        };
+        assert_eq!(outcome(64, &[0, 1, 2, 3, 5]), Err(pending));
+
+        // The second wave reads past arrays of 32 elements.
+        let outside = EvalError::GlobalRead { address: 0x2080 };
+        assert_eq!(outcome(32, &[0, 1, 2, 3]), Err(outside));
+
+        // Without the shift, a work-item ID is no element's offset.
+        let unaligned = EvalError::GlobalRead { address: 0x2021 };
+        assert_eq!(outcome(64, &[0, 2, 3]), Err(unaligned));
     }
 }

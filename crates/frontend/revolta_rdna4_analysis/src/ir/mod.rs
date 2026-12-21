@@ -44,10 +44,26 @@ pub enum GlobalLoadDst {
     B32(Vgpr),
 }
 
+impl GlobalLoadDst {
+    pub fn regs(&self) -> &[Vgpr] {
+        match self {
+            Self::B32(reg) => std::slice::from_ref(reg),
+        }
+    }
+}
+
 /// The VGPRs a global store reads, one per 32 bits: a single VGPR.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GlobalStoreSrc {
     B32(Vgpr),
+}
+
+impl GlobalStoreSrc {
+    pub fn regs(self) -> Vec<Vgpr> {
+        match self {
+            Self::B32(reg) => vec![reg],
+        }
+    }
 }
 
 /// A global instruction's address in each lane: an SGPR-pair base plus a 32-bit VGPR offset.
