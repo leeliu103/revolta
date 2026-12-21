@@ -1,11 +1,12 @@
 //! Helpers shared by the end-to-end test crates: PTX loading, parsing, launch
 //! configs, running a kernel through `verify_kernel` (the
 //! analysis stage, then the graph branch), and output rendering; [`amd`] does the same for AMD
-//! kernels and [`trainium`] for NKI kernels.
+//! kernels, [`rdna4`] for gfx1201 kernels and [`trainium`] for NKI kernels.
 
 #![allow(dead_code)]
 
 pub mod amd;
+pub mod rdna4;
 pub mod trainium;
 
 use revolta_expr::SymbolicOutputs;

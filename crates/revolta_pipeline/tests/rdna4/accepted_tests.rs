@@ -1,0 +1,19 @@
+//! RDNA 4 kernels expected to complete and verify: each fixture kernel's symbolic outputs,
+//! compared with `rdna4/success/<name>.out`. Every test reads a run's outputs only once the
+//! graph check concludes `Verified`.
+
+use crate::common;
+
+use common::rdna4::array;
+use revolta_rdna4_analysis::ArrayKind;
+
+#[test]
+fn the_copy_kernel_writes_its_expected_outputs() {
+    common::rdna4::check_run(
+        "success/copy",
+        &[
+            array("in", 0x10000, ArrayKind::Input),
+            array("out", 0x20000, ArrayKind::Output),
+        ],
+    );
+}
