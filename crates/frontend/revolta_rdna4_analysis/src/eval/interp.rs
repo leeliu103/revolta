@@ -1,6 +1,7 @@
 //! The interpreter of one selected workgroup.
 
 use id_collections::IdVec;
+use revolta_expr::FullOutputs;
 use revolta_expr::symbolic_full::ExprArena;
 
 use crate::ir::{InstrId, LoweredInstr, LoweredKernel};
@@ -163,6 +164,11 @@ impl<'a> Interpreter<'a> {
             ),
             _ => Err(EvalError::UnsupportedInstruction),
         }
+    }
+
+    /// The output elements, together with the arena holding their expressions.
+    pub fn finish(self) -> FullOutputs {
+        self.global.into_outputs(self.arena)
     }
 
     /// `s_wait_loadcnt outstanding`: every vector load but the last `outstanding` completes, in

@@ -2,11 +2,13 @@
 
 pub mod frontend;
 
+mod analysis;
 mod error;
 mod eval;
 mod ir;
 mod lower;
 
+pub use analysis::{AnalysisError, AnalysisResult, analyze};
 pub use eval::{
     ArrayDef, ArrayKind, EvalError, GlobalMemory, Interpreter, Terminal, WaveId, WaveRegisters,
     WaveState, WorkgroupLaunch, initialize_waves,
