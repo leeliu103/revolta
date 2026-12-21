@@ -1,0 +1,206 @@
+//! Scalar instructions (memory and waits) for a wave, as another `impl Interpreter`.
+
+use crate::ir::{LoweredInstr, ScalarLoadDst, Sgpr};
+
+use super::wave::WaveId;
+use super::{EvalError, Interpreter};
+
+/// Read-only kernel argument bytes at a concrete device address.
+pub(super) struct KernargBuffer<'a> {
+    pub address: u64,
+    pub bytes: &'a [u8],
+}
+
+impl KernargBuffer<'_> {
+    fn load_dwords<const N: usize>(&self, address: u64) -> Result<[u32; N], EvalError> {
+        // Require the entire read to lie inside the argument buffer.
+        let bytes = address
+            .checked_sub(self.address)
+            .and_then(|offset| usize::try_from(offset).ok())
+            .and_then(|start| start.checked_add(4 * N).map(|end| (start, end)))
+            .and_then(|(start, end)| self.bytes.get(start..end))
+            .ok_or(EvalError::KernargRead { address })?;
+
+        Ok(std::array::from_fn(|i| {
+            let start = i * 4;
+            u32::from_le_bytes([
+                bytes[start],
+                bytes[start + 1],
+                bytes[start + 2],
+                bytes[start + 3],
+            ])
+        }))
+    }
+}
+
+impl Interpreter<'_> {
+    /// Execute a scalar instruction once for `wave`. Instructions must have passed lowering.
+    pub fn execute_scalar(
+        &mut self,
+        wave: WaveId,
+        instruction: &LoweredInstr,
+    ) -> Result<(), EvalError> {
+        match instruction {
+            LoweredInstr::ScalarLoad { dst, base, offset } => match *dst {
+                ScalarLoadDst::B128(regs) => self.scalar_load(wave, regs, *base, *offset),
+            },
+            LoweredInstr::WaitCnt {
+                loadcnt: None,
+                kmcnt,
+            } => {
+                // LLVM assumes scalar loads return out of order, so only kmcnt 0 says which are
+                // ready; a partial wait with one in flight is not modeled.
+                let scalar_load_in_flight = !self.waves[wave].km_in_flight.is_empty();
+                if kmcnt.is_some_and(|n| n != 0) && scalar_load_in_flight {
+                    return Err(EvalError::UnsupportedInstruction);
+                }
+
+                if let Some(outstanding) = kmcnt {
+                    self.wait_km(wave, usize::from(*outstanding));
+                }
+                Ok(())
+            }
+            _ => Err(EvalError::UnsupportedInstruction),
+        }
+    }
+
+    /// Load `N` words of kernel arguments into `dst`, pending until a wait.
+    fn scalar_load<const N: usize>(
+        &mut self,
+        wave: WaveId,
+        dst: [Sgpr; N],
+        base: [Sgpr; 2],
+        offset: u32,
+    ) -> Result<(), EvalError> {
+        let registers = &mut self.waves[wave].registers;
+        // Read both address words before marking any overlapping destinations pending.
+        let base_address = registers.read_concrete_address(&self.arena, base)?;
+
+        // What RDNA 4 does with the low two bits of an address component is not modeled.
+        if !base_address.is_multiple_of(4) || !offset.is_multiple_of(4) {
+            return Err(EvalError::UnsupportedInstruction);
+        }
+        let address = base_address
+            .checked_add(u64::from(offset))
+            .ok_or(EvalError::AddressOverflow)?;
+        address
+            .checked_add(4 * N as u64 - 1)
+            .ok_or(EvalError::AddressOverflow)?;
+
+        let values = self
+            .kernarg
+            .load_dwords::<N>(address)?
+            .map(|word| self.arena.int(i64::from(word)));
+        registers.start_scalar_load(dst, values)?;
+
+        self.waves[wave].km_in_flight.push_back(dst.to_vec());
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::eval::WorkgroupLaunch;
+    use crate::frontend::parse::parse_kernel;
+    use crate::ir::LoweredKernel;
+    use crate::lower::lower_kernel;
+
+    const COPY: &str = include_str!("../../../../revolta_pipeline/tests/rdna4/success/copy.s");
+
+    const WAVE: WaveId = WaveId(0);
+    const LAUNCH: WorkgroupLaunch = WorkgroupLaunch {
+        kernarg_address: 0x1000,
+        workgroup_size: (32, 1, 1),
+        workgroup_id: (0, 0, 0),
+        grid_size: (1, 1, 1),
+    };
+
+    fn lower(source: &str) -> LoweredKernel {
+        lower_kernel(&parse_kernel(source, "copy").unwrap()).unwrap()
+    }
+
+    /// The copy kernel's arguments: the addresses of its input and output arrays.
+    fn kernarg() -> Vec<u8> {
+        [0x2000u64, 0x3000]
+            .into_iter()
+            .flat_map(u64::to_le_bytes)
+            .collect()
+    }
+
+    #[test]
+    fn a_scalar_load_is_pending_until_its_wait() {
+        let kernel = lower(COPY);
+        let kernarg = kernarg();
+        let mut interp = Interpreter::new(&kernel, &LAUNCH, &kernarg).unwrap();
+        let [scalar_load, _, wait_kmcnt, ..] = kernel.instructions.as_slice() else {
+            panic!("expected the copy kernel's instructions");
+        };
+
+        interp.execute_scalar(WAVE, scalar_load).unwrap();
+        assert_eq!(
+            interp.waves[WAVE].registers.read_sgpr(Sgpr(2)),
+            Err(EvalError::PendingSgpr(Sgpr(2)))
+        );
+
+        interp.execute_scalar(WAVE, wait_kmcnt).unwrap();
+        let registers = &interp.waves[WAVE].registers;
+        let words = [0, 1, 2, 3].map(|reg| {
+            interp
+                .arena
+                .as_int_const(registers.read_sgpr(Sgpr(reg)).unwrap())
+        });
+        assert_eq!(words, [Some(0x2000), Some(0), Some(0x3000), Some(0)]);
+    }
+
+    #[test]
+    fn rejects_scalar_loads_and_waits_it_cannot_execute() {
+        let kernarg = kernarg();
+        let run = |source: &str, kernarg: &[u8], steps: &[usize]| {
+            let kernel = lower(source);
+            let mut interp = Interpreter::new(&kernel, &LAUNCH, kernarg).unwrap();
+            let instructions = kernel.instructions.as_slice();
+            steps
+                .iter()
+                .try_for_each(|&step| interp.execute_scalar(WAVE, &instructions[step]))
+        };
+
+        // A second load before the wait takes its address from pending registers.
+        assert_eq!(
+            run(COPY, &kernarg, &[0, 0]),
+            Err(EvalError::PendingSgpr(Sgpr(0)))
+        );
+        assert_eq!(
+            run(COPY, &kernarg[..8], &[0]),
+            Err(EvalError::KernargRead { address: 0x1000 })
+        );
+
+        let partial_wait = COPY.replace("s_wait_kmcnt 0x0", "s_wait_kmcnt 0x1");
+        assert_eq!(
+            run(&partial_wait, &kernarg, &[0, 2]),
+            Err(EvalError::UnsupportedInstruction)
+        );
+
+        let unaligned = COPY.replace("s[0:1], 0x0", "s[0:1], 0x2");
+        assert_eq!(
+            run(&unaligned, &kernarg, &[0]),
+            Err(EvalError::UnsupportedInstruction)
+        );
+    }
+
+    #[test]
+    fn rejects_a_scalar_load_past_the_address_space() {
+        let top = WorkgroupLaunch {
+            kernarg_address: 0xffff_ffff_ffff_fff0,
+            ..LAUNCH
+        };
+        let kernel = lower(&COPY.replace("s[0:1], 0x0", "s[0:1], 0x8"));
+        let mut interp = Interpreter::new(&kernel, &top, &[0; 32]).unwrap();
+        let scalar_load = &kernel.instructions.as_slice()[0];
+
+        assert_eq!(
+            interp.execute_scalar(WAVE, scalar_load),
+            Err(EvalError::AddressOverflow)
+        );
+    }
+}

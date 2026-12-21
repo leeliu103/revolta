@@ -10,6 +10,10 @@ pub enum EvalError {
     UninitializedVgpr { lane: usize, reg: Vgpr },
     PendingSgpr(Sgpr),
     PendingVgpr { lane: usize, reg: Vgpr },
+    InvalidAddressRegister(Sgpr),
+    AddressOverflow,
+    KernargRead { address: u64 },
+    UnsupportedInstruction,
     Launch { message: String },
 }
 
@@ -29,6 +33,21 @@ impl fmt::Display for EvalError {
                     reg.0
                 )
             }
+            Self::InvalidAddressRegister(reg) => {
+                write!(
+                    f,
+                    "address register s{} must contain a concrete 32-bit word",
+                    reg.0
+                )
+            }
+            Self::AddressOverflow => write!(f, "memory address overflows 64 bits"),
+            Self::KernargRead { address } => {
+                write!(
+                    f,
+                    "scalar read at {address:#x} is outside the kernel argument buffer"
+                )
+            }
+            Self::UnsupportedInstruction => write!(f, "unsupported instruction"),
             Self::Launch { message } => write!(f, "invalid launch: {message}"),
         }
     }

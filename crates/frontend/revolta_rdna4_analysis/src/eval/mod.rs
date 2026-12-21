@@ -1,8 +1,11 @@
 //! Symbolic execution of RDNA 4 instructions.
 
+mod interp;
 mod launch;
+mod scalar;
 mod wave;
 
 pub use crate::error::EvalError;
+pub use interp::Interpreter;
 pub use launch::{WorkgroupLaunch, initialize_waves};
 pub use wave::{WaveId, WaveRegisters, WaveState};
