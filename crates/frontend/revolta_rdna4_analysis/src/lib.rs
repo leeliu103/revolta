@@ -2,9 +2,12 @@
 
 pub mod frontend;
 
+mod error;
+mod eval;
 mod ir;
 mod lower;
 
+pub use eval::{EvalError, WaveId, WaveRegisters, WaveState};
 pub use ir::{
     BinOp, GlobalAddress, GlobalLoadDst, GlobalStoreSrc, InstrId, LoweredInstr, LoweredKernel,
     ScalarLoadDst, Sgpr, Vgpr, Vop3Src,

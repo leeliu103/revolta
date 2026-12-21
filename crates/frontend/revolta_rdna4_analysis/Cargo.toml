@@ -5,3 +5,4 @@ edition.workspace = true
 
 [dependencies]
 id_collections.workspace = true
+revolta_expr.workspace = true
