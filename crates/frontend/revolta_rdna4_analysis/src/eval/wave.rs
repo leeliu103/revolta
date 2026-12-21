@@ -3,6 +3,7 @@
 use std::collections::VecDeque;
 
 use id_collections::id_type;
+use revolta_expr::arithmetic::encoding::{self, FloatFormat};
 use revolta_expr::symbolic_full::{ExprArena, ExprId};
 
 use crate::ir::{InstrId, Sgpr, Vgpr};
@@ -167,6 +168,22 @@ impl WaveRegisters {
             RegValue::Ready(_) | RegValue::Uninitialized => Ok(()),
         }
     }
+}
+
+/// `value` as an f32 operand: a concrete word is the float its bits encode, and a symbolic value
+/// a real; `None` for a NaN or a concrete value wider than 32 bits.
+pub(super) fn as_f32(arena: &mut ExprArena, value: ExprId) -> Option<ExprId> {
+    if let Some(word) = arena.as_int_const(value) {
+        return u32::try_from(word)
+            .ok()
+            .and_then(|bits| f32_from_bits(arena, bits));
+    }
+    Some(value)
+}
+
+/// The f32 that `bits` encode, as an exact real; `None` for a NaN.
+pub(super) fn f32_from_bits(arena: &mut ExprArena, bits: u32) -> Option<ExprId> {
+    encoding::constant(arena, FloatFormat::F32, u64::from(bits))
 }
 
 #[cfg(test)]

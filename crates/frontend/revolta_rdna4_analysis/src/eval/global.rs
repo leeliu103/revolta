@@ -1,14 +1,18 @@
 //! Global memory: the launch's input arrays, which vector loads read, and output arrays, which
 //! vector stores write.
 
+use std::collections::BTreeMap;
+
 use revolta_expr::symbolic_full::{ExprArena, ExprId, StringId};
 
 use super::EvalError;
 use super::scalar::KernargBuffer;
+use super::wave::as_f32;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ArrayKind {
     Input,
+    /// Each stored word is interpreted as an f32.
     Output,
 }
 
@@ -45,7 +49,12 @@ impl Region {
 #[derive(Debug)]
 pub struct GlobalMemory {
     regions: Vec<Region>,
+    /// The workgroup's written output elements by address.
+    written: BTreeMap<u64, ExprId>,
 }
+
+/// Every output array with its written elements, in index order.
+pub type OutputArrays = Vec<(String, Vec<(u64, ExprId)>)>;
 
 impl GlobalMemory {
     /// Validate `arrays` and intern their names in `arena`.
@@ -70,7 +79,10 @@ impl GlobalMemory {
                 kind: array.kind,
             });
         }
-        Ok(Self { regions })
+        Ok(Self {
+            regions,
+            written: BTreeMap::new(),
+        })
     }
 
     /// The input word at `address`: its element's symbol.
@@ -84,6 +96,44 @@ impl GlobalMemory {
             }
         }
         Err(EvalError::GlobalRead { address })
+    }
+
+    /// Interpret a stored word as an f32 and record its mathematical value. Output elements
+    /// cannot be loaded; a later store replaces them.
+    pub fn store_dword(
+        &mut self,
+        address: u64,
+        value: ExprId,
+        arena: &mut ExprArena,
+    ) -> Result<(), EvalError> {
+        self.regions
+            .iter()
+            .filter(|region| region.kind == ArrayKind::Output)
+            .find_map(|region| region.index_of_element(address))
+            .ok_or(EvalError::GlobalWrite { address })?;
+
+        // Decode float constants without changing real expressions.
+        let value = as_f32(arena, value).ok_or(EvalError::InvalidFloatOutput { address })?;
+        self.written.insert(address, value);
+        Ok(())
+    }
+
+    /// Every output array with its written elements, in index order.
+    pub fn outputs(&self, arena: &ExprArena) -> OutputArrays {
+        self.regions
+            .iter()
+            .filter(|region| region.kind == ArrayKind::Output)
+            .map(|region| {
+                let elements = self
+                    .written
+                    .iter()
+                    .filter_map(|(&address, &value)| {
+                        region.index_of_element(address).map(|index| (index, value))
+                    })
+                    .collect();
+                (arena.string(region.name).to_owned(), elements)
+            })
+            .collect()
     }
 }
 
@@ -201,6 +251,56 @@ mod tests {
                 Err(EvalError::GlobalRead { address })
             );
         }
+    }
+
+    #[test]
+    fn records_the_stores_to_output_elements() {
+        let mut arena = ExprArena::new();
+        let arrays = [
+            array("in", 0x2000, ArrayKind::Input),
+            array("out", 0x3000, ArrayKind::Output),
+        ];
+        let mut global = GlobalMemory::new(&arrays, &KERNARG, &mut arena).unwrap();
+
+        // A symbolic word is a real; a concrete word is the float its bits encode.
+        let element = global.load_dword(0x2014, &mut arena).unwrap();
+        let one = arena.int(0x3f80_0000);
+        global.store_dword(0x3008, element, &mut arena).unwrap();
+        global.store_dword(0x3004, one, &mut arena).unwrap();
+
+        let outputs = global.outputs(&arena);
+        let [(name, elements)] = outputs.as_slice() else {
+            panic!("expected one output array, found {outputs:?}");
+        };
+        let printed: Vec<_> = elements
+            .iter()
+            .map(|&(index, value)| (index, arena.display_expr(value)))
+            .collect();
+        assert_eq!(name, "out");
+        assert_eq!(printed, [(1, "1".to_owned()), (2, "in[5]".to_owned())]);
+    }
+
+    #[test]
+    fn rejects_stores_it_cannot_record() {
+        let mut arena = ExprArena::new();
+        let arrays = [
+            array("in", 0x2000, ArrayKind::Input),
+            array("out", 0x3000, ArrayKind::Output),
+        ];
+        let mut global = GlobalMemory::new(&arrays, &KERNARG, &mut arena).unwrap();
+        let [one, nan] = [0x3f80_0000, 0x7fc0_0000].map(|bits| arena.int(bits));
+
+        // An input element, an address inside an element, and one past the array.
+        for address in [0x2000, 0x3002, 0x3100] {
+            assert_eq!(
+                global.store_dword(address, one, &mut arena),
+                Err(EvalError::GlobalWrite { address })
+            );
+        }
+        assert_eq!(
+            global.store_dword(0x3000, nan, &mut arena),
+            Err(EvalError::InvalidFloatOutput { address: 0x3000 })
+        );
     }
 
     #[test]
