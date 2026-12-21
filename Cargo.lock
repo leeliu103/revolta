@@ -616,6 +616,7 @@ dependencies = [
  "id_collections",
  "revolta_common",
  "revolta_expr",
+ "revolta_graph",
  "serde",
  "serde_json",
 ]

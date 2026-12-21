@@ -120,6 +120,15 @@ mod tests {
         lower_kernel(&parse_kernel(source, "copy").unwrap()).unwrap()
     }
 
+    fn interpreter<'a>(
+        kernel: &LoweredKernel,
+        launch: &WorkgroupLaunch,
+        kernarg: &'a [u8],
+    ) -> Interpreter<'a> {
+        let provenance = crate::analysis::provenance(kernel, launch);
+        Interpreter::new(kernel, launch, kernarg, &[], provenance).unwrap()
+    }
+
     /// The copy kernel's arguments: the addresses of its input and output arrays.
     fn kernarg() -> Vec<u8> {
         [0x2000u64, 0x3000]
@@ -132,7 +141,7 @@ mod tests {
     fn a_scalar_load_is_pending_until_its_wait() {
         let kernel = lower(COPY);
         let kernarg = kernarg();
-        let mut interp = Interpreter::new(&kernel, &LAUNCH, &kernarg, &[]).unwrap();
+        let mut interp = interpreter(&kernel, &LAUNCH, &kernarg);
         let [scalar_load, _, wait_kmcnt, ..] = kernel.instructions.as_slice() else {
             panic!("expected the copy kernel's instructions");
         };
@@ -158,7 +167,7 @@ mod tests {
         let kernarg = kernarg();
         let run = |source: &str, kernarg: &[u8], steps: &[usize]| {
             let kernel = lower(source);
-            let mut interp = Interpreter::new(&kernel, &LAUNCH, kernarg, &[]).unwrap();
+            let mut interp = interpreter(&kernel, &LAUNCH, kernarg);
             let instructions = kernel.instructions.as_slice();
             steps
                 .iter()
@@ -195,7 +204,7 @@ mod tests {
             ..LAUNCH
         };
         let kernel = lower(&COPY.replace("s[0:1], 0x0", "s[0:1], 0x8"));
-        let mut interp = Interpreter::new(&kernel, &top, &[0; 8], &[]).unwrap();
+        let mut interp = interpreter(&kernel, &top, &[0; 8]);
         let scalar_load = &kernel.instructions.as_slice()[0];
 
         assert_eq!(
