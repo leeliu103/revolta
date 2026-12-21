@@ -8,7 +8,8 @@ mod scalar;
 mod wave;
 
 pub use crate::error::EvalError;
-pub use global::{ArrayDef, ArrayKind, GlobalMemory};
-pub use interp::{Interpreter, Terminal};
-pub use launch::{WorkgroupLaunch, initialize_waves};
-pub use wave::{WaveId, WaveRegisters, WaveState};
+pub use global::{ArrayDef, ArrayKind};
+pub(crate) use interp::Interpreter;
+pub use interp::Terminal;
+pub use launch::WorkgroupLaunch;
+pub use wave::WaveId;

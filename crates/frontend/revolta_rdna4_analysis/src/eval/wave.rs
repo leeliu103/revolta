@@ -23,7 +23,7 @@ const SGPRS: usize = 106;
 pub struct WaveId(pub u32);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Status {
+pub(crate) enum Status {
     Ready,
     /// Executed `s_endpgm`.
     Exited,
@@ -31,7 +31,7 @@ pub enum Status {
 
 /// A wave's state; its `WaveId` is its index in the wave table, so the state does not store it.
 #[derive(Debug)]
-pub struct WaveState {
+pub(crate) struct WaveState {
     pub pc: InstrId,
     pub registers: WaveRegisters,
     pub status: Status,
@@ -67,7 +67,7 @@ enum RegValue {
 
 /// A wave's registers: one value per SGPR, and one per VGPR in each lane.
 #[derive(Debug)]
-pub struct WaveRegisters {
+pub(crate) struct WaveRegisters {
     scalar: [RegValue; SGPRS],
     vector: Vec<LaneRegisters>,
 }
@@ -115,7 +115,7 @@ impl WaveRegisters {
     }
 
     /// Keep loaded values unreadable until a wait establishes their completion.
-    pub fn start_scalar_load<const N: usize>(
+    pub(super) fn start_scalar_load<const N: usize>(
         &mut self,
         dst: [Sgpr; N],
         values: [ExprId; N],
@@ -132,7 +132,7 @@ impl WaveRegisters {
     }
 
     /// A completed scalar load makes `dst` readable; the stored expression stays the same.
-    pub fn finish_scalar_load(&mut self, dst: &[Sgpr]) {
+    pub(super) fn finish_scalar_load(&mut self, dst: &[Sgpr]) {
         for reg in dst {
             let value = &mut self.scalar[usize::from(reg.0)];
             if let RegValue::Pending(loaded) = *value {
@@ -216,7 +216,7 @@ impl WaveRegisters {
 
     /// Load one input word per register of `dst` from consecutive addresses, keeping the results
     /// unreadable until a wait establishes the load's completion.
-    pub fn global_load(
+    pub(super) fn global_load(
         &mut self,
         arena: &mut ExprArena,
         global: &GlobalMemory,
@@ -235,7 +235,7 @@ impl WaveRegisters {
 
     /// Give each register of `dst` its loaded value, unreadable until a wait establishes the
     /// load's completion.
-    pub fn start_vector_load(
+    pub(super) fn start_vector_load(
         &mut self,
         lane: usize,
         dst: &[Vgpr],
@@ -253,7 +253,7 @@ impl WaveRegisters {
     }
 
     /// A completed vector load makes `dst` readable in every lane.
-    pub fn finish_vector_load(&mut self, dst: &[Vgpr]) {
+    pub(super) fn finish_vector_load(&mut self, dst: &[Vgpr]) {
         for lane in &mut self.vector {
             for reg in dst {
                 let value = &mut lane.values[usize::from(reg.0)];
@@ -265,7 +265,7 @@ impl WaveRegisters {
     }
 
     /// Store the word of each register of `src` to consecutive addresses.
-    pub fn global_store(
+    pub(super) fn global_store(
         &self,
         arena: &mut ExprArena,
         global: &mut GlobalMemory,

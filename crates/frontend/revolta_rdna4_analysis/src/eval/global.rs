@@ -48,14 +48,14 @@ impl Region {
 
 /// The arrays of a launch, disjoint from each other and from the argument buffer.
 #[derive(Debug)]
-pub struct GlobalMemory {
+pub(super) struct GlobalMemory {
     regions: Vec<Region>,
     /// The workgroup's written output elements by address.
     written: BTreeMap<u64, ExprId>,
 }
 
 /// Every output array with its written elements, in index order.
-pub type OutputArrays = Vec<(String, Vec<(u64, ExprId)>)>;
+pub(crate) type OutputArrays = Vec<(String, Vec<(u64, ExprId)>)>;
 
 impl GlobalMemory {
     /// Validate `arrays` and intern their names in `arena`.

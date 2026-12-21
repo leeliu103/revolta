@@ -25,7 +25,7 @@ pub struct WorkgroupLaunch {
 
 /// Create every wave of the workgroup at the kernel's first instruction, with the requested
 /// launch registers written and other registers unwritten.
-pub fn initialize_waves(
+pub(crate) fn initialize_waves(
     kernel: &LoweredKernel,
     launch: &WorkgroupLaunch,
     arena: &mut ExprArena,

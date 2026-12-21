@@ -9,10 +9,7 @@ mod ir;
 mod lower;
 
 pub use analysis::{AnalysisError, AnalysisResult, analyze};
-pub use eval::{
-    ArrayDef, ArrayKind, EvalError, GlobalMemory, Interpreter, Terminal, WaveId, WaveRegisters,
-    WaveState, WorkgroupLaunch, initialize_waves,
-};
+pub use eval::{ArrayDef, ArrayKind, EvalError, Terminal, WaveId, WorkgroupLaunch};
 pub use ir::{
     BinOp, GlobalAddress, GlobalLoadDst, GlobalStoreSrc, InstrId, LoweredInstr, LoweredKernel,
     ScalarLoadDst, Sgpr, Vgpr, Vop3Src,
