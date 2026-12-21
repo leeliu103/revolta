@@ -18,6 +18,7 @@ revolta_expr.workspace = true
 revolta_graph.workspace = true
 revolta_lean.workspace = true
 revolta_ptx_analysis.workspace = true
+revolta_rdna4_analysis.workspace = true
 revolta_spec.workspace = true
 revolta_trainium_analysis.workspace = true
 

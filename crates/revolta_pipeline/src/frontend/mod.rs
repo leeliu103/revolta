@@ -12,11 +12,13 @@ use serde_json::{Map, Value};
 mod amd;
 mod nki;
 mod ptx;
+mod rdna4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Isa {
     Ptx,
     Amd,
+    Rdna4,
     Trainium,
 }
 
@@ -56,6 +58,15 @@ impl Isa {
         }
     }
 
+    /// The kind of a kernel once its source is read: an AMD kernel that targets gfx1201 is
+    /// an RDNA 4 kernel.
+    pub(crate) fn for_source(self, source: &str) -> Isa {
+        match self {
+            Isa::Amd if rdna4::accepts(source) => Isa::Rdna4,
+            isa => isa,
+        }
+    }
+
     pub(crate) fn execute(
         self,
         source: &str,
@@ -65,6 +76,7 @@ impl Isa {
         match self {
             Isa::Ptx => ptx::execute(source, kernel, launch),
             Isa::Amd => amd::execute(source, kernel, launch),
+            Isa::Rdna4 => rdna4::execute(source, kernel, launch),
             Isa::Trainium => nki::execute(source, kernel, launch),
         }
     }
@@ -81,6 +93,7 @@ impl fmt::Display for Isa {
         f.write_str(match self {
             Isa::Ptx => "NVIDIA PTX",
             Isa::Amd => "AMD gfx950",
+            Isa::Rdna4 => "AMD gfx1201",
             Isa::Trainium => "AWS Trainium NKI",
         })
     }

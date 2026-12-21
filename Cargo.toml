@@ -15,6 +15,7 @@ revolta_graph = { path = "./crates/revolta_graph" }
 revolta_lean = { path = "./crates/backend/revolta_lean" }
 revolta_pipeline = { path = "./crates/revolta_pipeline" }
 revolta_ptx_analysis = { path = "./crates/frontend/revolta_ptx_analysis" }
+revolta_rdna4_analysis = { path = "./crates/frontend/revolta_rdna4_analysis" }
 revolta_spec = { path = "./crates/revolta_spec" }
 revolta_trainium_analysis = { path = "./crates/frontend/revolta_trainium_analysis" }
 
