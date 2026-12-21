@@ -22,11 +22,19 @@ const SGPRS: usize = 106;
 #[id_type]
 pub struct WaveId(pub u32);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Status {
+    Ready,
+    /// Executed `s_endpgm`.
+    Exited,
+}
+
 /// A wave's state; its `WaveId` is its index in the wave table, so the state does not store it.
 #[derive(Debug)]
 pub struct WaveState {
     pub pc: InstrId,
     pub registers: WaveRegisters,
+    pub status: Status,
     /// The destinations of each scalar load `kmcnt` counts that no wait has completed, oldest
     /// first.
     pub km_in_flight: VecDeque<Vec<Sgpr>>,
@@ -36,11 +44,12 @@ pub struct WaveState {
 }
 
 impl WaveState {
-    /// A wave at the kernel's first instruction.
+    /// A ready wave at the kernel's first instruction.
     pub fn new(registers: WaveRegisters) -> Self {
         Self {
             pc: InstrId(0),
             registers,
+            status: Status::Ready,
             km_in_flight: VecDeque::new(),
             load_in_flight: VecDeque::new(),
         }

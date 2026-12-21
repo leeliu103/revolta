@@ -3,14 +3,14 @@
 use id_collections::IdVec;
 use revolta_expr::symbolic_full::ExprArena;
 
-use crate::ir::{LoweredInstr, LoweredKernel};
+use crate::ir::{InstrId, LoweredInstr, LoweredKernel};
 
 use super::EvalError;
 use super::arithm::evaluate_bin_op;
 use super::global::{ArrayDef, GlobalMemory};
 use super::launch::{WorkgroupLaunch, initialize_waves};
 use super::scalar::KernargBuffer;
-use super::wave::{LANES, WaveId, WaveState};
+use super::wave::{LANES, Status, WaveId, WaveState};
 
 /// The selected workgroup's symbolic state: one `WaveState` per wave, holding registers whose
 /// values are expressions of `arena`.
@@ -19,6 +19,19 @@ pub struct Interpreter<'a> {
     pub(super) kernarg: KernargBuffer<'a>,
     pub(super) global: GlobalMemory,
     pub(super) waves: IdVec<WaveId, WaveState>,
+}
+
+/// How the execution of the selected workgroup ended.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Terminal {
+    /// Every wave executed `s_endpgm`.
+    Completed,
+    /// `wave` could not execute the instruction at `pc`, which ended the run.
+    Aborted {
+        wave: WaveId,
+        pc: InstrId,
+        error: EvalError,
+    },
 }
 
 impl<'a> Interpreter<'a> {
@@ -44,6 +57,52 @@ impl<'a> Interpreter<'a> {
             global,
             waves,
         })
+    }
+
+    /// Run each ready wave until it exits; stop at the first instruction a wave cannot execute.
+    /// `kernel` must be the kernel `new` launched.
+    pub fn run(&mut self, kernel: &LoweredKernel) -> Terminal {
+        loop {
+            if let Some(wave) = self.next_ready() {
+                let pc = self.waves[wave].pc;
+                if let Err(error) = self.step(wave, kernel) {
+                    return Terminal::Aborted { wave, pc, error };
+                }
+            } else {
+                return Terminal::Completed;
+            }
+        }
+    }
+
+    fn next_ready(&self) -> Option<WaveId> {
+        self.waves
+            .iter()
+            .find(|(_, state)| state.status == Status::Ready)
+            .map(|(wave, _)| wave)
+    }
+
+    /// Execute the instruction at `wave`'s pc and move past it.
+    pub(super) fn step(&mut self, wave: WaveId, kernel: &LoweredKernel) -> Result<(), EvalError> {
+        let pc = self.waves[wave].pc;
+        let instruction = kernel
+            .instructions
+            .get(pc)
+            .ok_or(EvalError::MissingEndPgm)?;
+
+        match instruction {
+            LoweredInstr::EndPgm => {
+                self.waves[wave].status = Status::Exited;
+                return Ok(());
+            }
+            LoweredInstr::WaitCnt { .. } => self.execute_scalar(wave, instruction)?,
+            // Every other instruction computes register values or accesses global memory.
+            LoweredInstr::ScalarLoad { .. }
+            | LoweredInstr::BinOp { .. }
+            | LoweredInstr::GlobalLoad { .. }
+            | LoweredInstr::GlobalStore { .. } => self.execute_value(wave, instruction)?,
+        }
+        self.waves[wave].pc = InstrId(pc.0 + 1);
+        Ok(())
     }
 
     /// Execute the data effects of an instruction.
@@ -132,7 +191,7 @@ mod tests {
     use super::*;
     use crate::eval::ArrayKind;
     use crate::frontend::parse::parse_kernel;
-    use crate::ir::Vgpr;
+    use crate::ir::{Sgpr, Vgpr};
     use crate::lower::lower_kernel;
 
     const COPY: &str = include_str!("../../../../revolta_pipeline/tests/rdna4/success/copy.s");
@@ -185,6 +244,58 @@ mod tests {
     fn vgpr(interp: &Interpreter, lane: usize, reg: u8) -> Result<String, EvalError> {
         let value = interp.waves[WAVE].registers.read_vgpr(lane, Vgpr(reg))?;
         Ok(interp.arena.display_expr(value))
+    }
+
+    /// Run the kernel on arrays of `len` elements: how it ended, and the elements of `out`.
+    fn run_kernel(source: &str, len: u64) -> (Terminal, Vec<(u64, String)>) {
+        let kernel = lower(source);
+        let mut interp = Interpreter::new(&kernel, &LAUNCH, &KERNARG, &arrays(len)).unwrap();
+        let terminal = interp.run(&kernel);
+
+        let outputs = interp.global.outputs(&interp.arena);
+        let elements = outputs[0].1.iter();
+        let printed = elements.map(|&(index, value)| (index, interp.arena.display_expr(value)));
+        (terminal, printed.collect())
+    }
+
+    #[test]
+    fn runs_the_copy_kernel_to_its_end() {
+        let (terminal, elements) = run_kernel(COPY, 64);
+        let expected: Vec<_> = (0..64).map(|i| (i, format!("in[{i}]"))).collect();
+
+        assert_eq!(terminal, Terminal::Completed);
+        assert_eq!(elements, expected);
+    }
+
+    #[test]
+    fn stops_at_the_instruction_a_wave_cannot_execute() {
+        let without = |instruction: &str| COPY.replace(instruction, "");
+        let aborted = |source: &str, len, wave, pc, error| {
+            let expected = Terminal::Aborted {
+                wave: WaveId(wave),
+                pc: InstrId(pc),
+                error,
+            };
+            assert_eq!(run_kernel(source, len).0, expected);
+        };
+
+        // Without its wait, the store reads the load's pending destination.
+        let pending = EvalError::PendingVgpr {
+            lane: 0,
+            reg: Vgpr(1),
+        };
+        aborted(&without("s_wait_loadcnt 0x0"), 64, 0, 4, pending);
+
+        // Without its wait, the global load takes its address from the scalar load's pending
+        // destination.
+        let pending = EvalError::PendingSgpr(Sgpr(0));
+        aborted(&without("s_wait_kmcnt 0x0"), 64, 0, 2, pending);
+
+        // The second wave reads past arrays of 32 elements.
+        let outside = EvalError::GlobalRead { address: 0x2080 };
+        aborted(COPY, 32, 1, 3, outside);
+
+        aborted(&without("s_endpgm"), 64, 0, 6, EvalError::MissingEndPgm);
     }
 
     #[test]
