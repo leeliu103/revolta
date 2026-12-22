@@ -6,8 +6,8 @@ use id_collections::IdVec;
 
 use crate::frontend::ast::{Instruction, Kernel, Operand, RegFile};
 use crate::ir::{
-    self, GlobalAddress, GlobalLoadDst, GlobalStoreSrc, LoweredInstr, LoweredKernel, ScalarLoadDst,
-    Sgpr, Vgpr, Vop3Src,
+    self, DualHalf, GlobalAddress, GlobalLoadDst, GlobalStoreSrc, LoweredInstr, LoweredKernel,
+    ScalarLoadDst, Sgpr, Vgpr, Vop3Src,
 };
 
 #[derive(Debug, PartialEq, Eq)]
@@ -90,6 +90,10 @@ const UNKNOWN_OPCODE: &str = "unsupported instruction";
 
 fn lower_instruction(instruction: &Instruction) -> Result<LoweredInstr, &'static str> {
     use LoweredInstr::*;
+    if let Some(second) = &instruction.second {
+        return lower_dual(instruction, second);
+    }
+
     match (instruction.opcode.as_str(), instruction.operands.as_slice()) {
         ("s_load_b64", [dst, base, offset]) => lower_scalar_load(
             sgprs(dst)
@@ -169,6 +173,39 @@ fn lower_bin_op(op: ir::BinOp, operands: &[Operand]) -> Result<LoweredInstr, &'s
         src0: bin_op_source(src0).ok_or("expected a VGPR, an SGPR or a constant first source")?,
         src1: bin_op_source(src1).ok_or("expected a VGPR, an SGPR or a constant second source")?,
     })
+}
+
+/// The encoding takes one even and one odd destination, so the two writes never meet.
+fn lower_dual(first: &Instruction, second: &Instruction) -> Result<LoweredInstr, &'static str> {
+    let halves = [lower_dual_half(first)?, lower_dual_half(second)?];
+    if halves[0].dst().0 % 2 == halves[1].dst().0 % 2 {
+        return Err("one dst register must be even and the other odd");
+    }
+    Ok(LoweredInstr::Dual { halves })
+}
+
+/// A half of a dual instruction is lowered as the single instruction it stands for.
+fn lower_dual_half(half: &Instruction) -> Result<DualHalf, &'static str> {
+    let single = match half.opcode.as_str() {
+        "v_dual_mov_b32" => lower_unary_op(ir::UnaryOp::Mov32, &half.operands)?,
+        "v_dual_lshlrev_b32" => lower_bin_op(ir::BinOp::LShlRev32, &half.operands)?,
+        _ => return Err(UNKNOWN_OPCODE),
+    };
+    match single {
+        LoweredInstr::UnaryOp { op, dst, src } => Ok(DualHalf::Unary { op, dst, src }),
+        LoweredInstr::BinOp {
+            op,
+            dst,
+            src0,
+            src1,
+        } => Ok(DualHalf::Bin {
+            op,
+            dst,
+            src0,
+            src1,
+        }),
+        _ => Err(UNKNOWN_OPCODE),
+    }
 }
 
 fn lower_unary_op(op: ir::UnaryOp, operands: &[Operand]) -> Result<LoweredInstr, &'static str> {
@@ -358,6 +395,45 @@ mod tests {
             LowerError::UnsupportedTarget {
                 target: "amdgcn-amd-amdhsa--gfx950".into()
             }
+        );
+    }
+
+    #[test]
+    fn lowers_a_dual_instruction_into_two_halves() {
+        let shift = "v_lshlrev_b32_e32 v0, 2, v0";
+        let dual = |line: &str| COPY.replace(shift, line);
+
+        let kernel = lower(&dual(
+            "v_dual_mov_b32 v1, 1.0 :: v_dual_lshlrev_b32 v0, 2, v0",
+        ))
+        .unwrap();
+        let halves = [
+            DualHalf::Unary {
+                op: ir::UnaryOp::Mov32,
+                dst: Vgpr(1),
+                src: Vop3Src::Inline(1.0f32.to_bits()),
+            },
+            DualHalf::Bin {
+                op: ir::BinOp::LShlRev32,
+                dst: Vgpr(0),
+                src0: Vop3Src::Inline(2),
+                src1: Vop3Src::Vgpr(Vgpr(0)),
+            },
+        ];
+        assert_eq!(kernel.instructions.as_slice()[1], Dual { halves });
+
+        // The encoding takes one even and one odd destination.
+        assert_eq!(
+            instruction_error(&dual("v_dual_mov_b32 v2, 0 :: v_dual_mov_b32 v4, 0")),
+            (
+                1,
+                "v_dual_mov_b32".into(),
+                "one dst register must be even and the other odd"
+            )
+        );
+        assert_eq!(
+            instruction_error(&dual("v_dual_mov_b32 v1, 0 :: v_lshlrev_b32_e32 v0, 2, v0")),
+            (1, "v_dual_mov_b32".into(), "unsupported instruction")
         );
     }
 

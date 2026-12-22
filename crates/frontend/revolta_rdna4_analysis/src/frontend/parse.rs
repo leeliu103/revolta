@@ -21,6 +21,30 @@ fn integer(text: &str) -> Option<u64> {
 /// The inline float constants RDNA 4 encodes without a literal, as Clang prints them.
 const INLINE_FLOATS: [f32; 8] = [0.5, -0.5, 1.0, -1.0, 2.0, -2.0, 4.0, -4.0];
 
+/// Parse one operation: an opcode and its comma-separated operands.
+fn operation(text: &str) -> Result<Instruction, String> {
+    let (opcode, rest) = word(text);
+    // A delay hint changes no modeled state, so its operand is not read.
+    let rest = if opcode == "s_delay_alu" { "" } else { rest };
+
+    if rest.contains(',') && rest.split(',').any(|piece| piece.trim().is_empty()) {
+        return Err(format!("empty operand in {text:?}"));
+    }
+    let operands = rest
+        .split(',')
+        .map(str::trim)
+        .filter(|piece| !piece.is_empty())
+        .map(|piece| {
+            operand(piece).ok_or_else(|| format!("unsupported operand {piece:?} in {text:?}"))
+        })
+        .collect::<Result<_, _>>()?;
+    Ok(Instruction {
+        opcode: opcode.into(),
+        operands,
+        second: None,
+    })
+}
+
 /// Parse a signed decimal or hexadecimal integer.
 fn signed_integer(text: &str) -> Option<i64> {
     match text.strip_prefix('-') {
@@ -89,7 +113,7 @@ pub fn parse_kernel(source: &str, name: &str) -> Result<Kernel, String> {
         .ok_or_else(|| format!("kernel {name:?} not found"))?;
     let mut instructions = Vec::new();
     for line in &lines[entry + 1..] {
-        let (opcode, rest) = word(line);
+        let (opcode, _) = word(line);
         if opcode == ".section" || opcode.starts_with(".Lfunc_end") {
             break;
         }
@@ -101,24 +125,15 @@ pub fn parse_kernel(source: &str, name: &str) -> Result<Kernel, String> {
             return Err(format!("unsupported statement {line:?}"));
         }
 
-        // A delay hint changes no modeled state, so its operand is not read.
-        let rest = if opcode == "s_delay_alu" { "" } else { rest };
-
-        if rest.contains(',') && rest.split(',').any(|piece| piece.trim().is_empty()) {
-            return Err(format!("empty operand in {line:?}"));
-        }
-        let operands = rest
-            .split(',')
-            .map(str::trim)
-            .filter(|piece| !piece.is_empty())
-            .map(|piece| {
-                operand(piece).ok_or_else(|| format!("unsupported operand {piece:?} in {line:?}"))
-            })
-            .collect::<Result<_, _>>()?;
-        instructions.push(Instruction {
-            opcode: opcode.into(),
-            operands,
-        });
+        // A dual instruction is one instruction of two operations, `first :: second`.
+        let instruction = match line.split_once("::") {
+            Some((first, second)) => Instruction {
+                second: Some(Box::new(operation(second.trim())?)),
+                ..operation(first.trim())?
+            },
+            None => operation(line)?,
+        };
+        instructions.push(instruction);
     }
 
     // Read launch settings from the kernel's separate descriptor block.
@@ -185,6 +200,7 @@ mod tests {
         Instruction {
             opcode: opcode.into(),
             operands: operands.to_vec(),
+            second: None,
         }
     }
 
@@ -209,6 +225,23 @@ mod tests {
         assert_eq!(kernel.descriptor["kernarg_size"], 16);
         assert_eq!(kernel.descriptor["wavefront_size32"], 1);
         assert_eq!(kernel.descriptor["next_free_vgpr"], 2);
+    }
+
+    #[test]
+    fn parses_a_dual_instruction_as_one_instruction() {
+        let dual = "v_dual_mov_b32 v1, 1.0 :: v_dual_lshlrev_b32 v0, 2, v0";
+        let source = COPY.replace("v_lshlrev_b32_e32 v0, 2, v0", dual);
+        let kernel = parse_kernel(&source, "copy").unwrap();
+
+        let one = Operand::InlineFloat(1.0f32.to_bits());
+        let second = instr("v_dual_lshlrev_b32", &[vgpr(0), Imm(2), vgpr(0)]);
+        let first = Instruction {
+            second: Some(Box::new(second)),
+            ..instr("v_dual_mov_b32", &[vgpr(1), one])
+        };
+
+        assert_eq!(kernel.instructions.len(), 7);
+        assert_eq!(kernel.instructions[1], first);
     }
 
     #[test]

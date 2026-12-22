@@ -8,7 +8,7 @@ use revolta_graph::{EventGraph, GraphBuilder, Provenance};
 use crate::ir::{InstrId, LoweredInstr, LoweredKernel};
 
 use super::EvalError;
-use super::arithm::{evaluate_bin_op, evaluate_ternary_op, evaluate_unary_op};
+use super::arithm::{evaluate_bin_op, evaluate_dual_half, evaluate_ternary_op, evaluate_unary_op};
 use super::global::{ArrayDef, GlobalMemory};
 use super::launch::{WorkgroupLaunch, initialize_waves};
 use super::scalar::KernargBuffer;
@@ -110,6 +110,7 @@ impl<'a> Interpreter<'a> {
             | LoweredInstr::BinOp { .. }
             | LoweredInstr::UnaryOp { .. }
             | LoweredInstr::TernaryOp { .. }
+            | LoweredInstr::Dual { .. }
             | LoweredInstr::GlobalLoad { .. }
             | LoweredInstr::GlobalStore { .. } => self.execute_value(wave, instruction)?,
         }
@@ -124,6 +125,7 @@ impl<'a> Interpreter<'a> {
             LoweredInstr::BinOp { .. }
             | LoweredInstr::UnaryOp { .. }
             | LoweredInstr::TernaryOp { .. }
+            | LoweredInstr::Dual { .. }
             | LoweredInstr::GlobalLoad { .. }
             | LoweredInstr::GlobalStore { .. } => {
                 for lane in 0..LANES {
@@ -169,6 +171,14 @@ impl<'a> Interpreter<'a> {
             LoweredInstr::TernaryOp { op, dst, srcs } => {
                 let result = evaluate_ternary_op(&mut self.arena, registers, lane, *op, *srcs)?;
                 registers.write_vgpr(lane, *dst, result)
+            }
+            LoweredInstr::Dual { halves } => {
+                let [first, second] =
+                    halves.map(|half| evaluate_dual_half(&mut self.arena, registers, lane, half));
+                let ((dst0, value0), (dst1, value1)) = (first?, second?);
+
+                registers.write_vgpr(lane, dst0, value0)?;
+                registers.write_vgpr(lane, dst1, value1)
             }
             LoweredInstr::GlobalLoad { dst, address } => {
                 registers.global_load(&mut self.arena, &self.global, lane, dst.regs(), *address)
@@ -297,6 +307,29 @@ mod tests {
 
         assert_eq!(terminal, Terminal::Completed);
         assert_eq!(elements, expected);
+    }
+
+    #[test]
+    fn both_halves_of_a_dual_instruction_read_before_either_writes() {
+        let lines = [
+            "v_mov_b32_e32 v10, 100",
+            "v_dual_mov_b32 v10, 5 :: v_dual_lshlrev_b32 v11, 2, v10",
+            "v_mov_b32_e32 v20, 0x111",
+            "v_mov_b32_e32 v21, 0x222",
+            "v_dual_mov_b32 v20, v21 :: v_dual_mov_b32 v21, v20",
+        ];
+        let kernel = lower(&COPY.replace("v_lshlrev_b32_e32 v0, 2, v0", &lines.join("\n\t")));
+        let mut interp = interpreter(&kernel, &[]);
+
+        run(&mut interp, &kernel, &[1, 2, 3, 4, 5]).unwrap();
+        let value = |reg| {
+            let word = interp.waves[WAVE].registers.read_vgpr(0, Vgpr(reg));
+            interp.arena.as_int_const(word.unwrap())
+        };
+
+        // The shift read the 100 that the move replaced; the two moves swapped their registers.
+        assert_eq!([value(10), value(11)], [Some(5), Some(400)]);
+        assert_eq!([value(20), value(21)], [Some(0x222), Some(0x111)]);
     }
 
     #[test]

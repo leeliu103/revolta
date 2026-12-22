@@ -101,6 +101,30 @@ pub enum TernaryOp {
     AddLShl32,
 }
 
+/// One half of a dual instruction: an operation and the VGPR it writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DualHalf {
+    Unary {
+        op: UnaryOp,
+        dst: Vgpr,
+        src: Vop3Src,
+    },
+    Bin {
+        op: BinOp,
+        dst: Vgpr,
+        src0: Vop3Src,
+        src1: Vop3Src,
+    },
+}
+
+impl DualHalf {
+    pub fn dst(&self) -> Vgpr {
+        match *self {
+            Self::Unary { dst, .. } | Self::Bin { dst, .. } => dst,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LoweredInstr {
     ScalarLoad {
@@ -126,6 +150,11 @@ pub enum LoweredInstr {
         op: TernaryOp,
         dst: Vgpr,
         srcs: [Vop3Src; 3],
+    },
+    /// Two operations issued as one instruction: in each lane both halves read their sources
+    /// before either writes.
+    Dual {
+        halves: [DualHalf; 2],
     },
     GlobalLoad {
         dst: GlobalLoadDst,
@@ -157,6 +186,7 @@ impl LoweredInstr {
             Self::BinOp { .. } => "vector op",
             Self::UnaryOp { .. } => "vector op (1 source)",
             Self::TernaryOp { .. } => "vector op (3 sources)",
+            Self::Dual { .. } => "vector op (dual)",
             Self::GlobalLoad { .. } => "global_load",
             Self::GlobalStore { .. } => "global_store",
             Self::WaitCnt { .. } => "s_wait",

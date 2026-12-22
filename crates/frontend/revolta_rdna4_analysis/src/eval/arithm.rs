@@ -2,7 +2,7 @@
 
 use revolta_expr::symbolic_full::{self, ExprArena, ExprId, Type, Width};
 
-use crate::ir::{BinOp, TernaryOp, UnaryOp, Vop3Src};
+use crate::ir::{BinOp, DualHalf, TernaryOp, UnaryOp, Vgpr, Vop3Src};
 
 use super::EvalError;
 use super::wave::{WaveRegisters, concrete_word};
@@ -71,6 +71,22 @@ pub(super) fn evaluate_unary_op(
     })
 }
 
+/// The destination and the value of one half of a dual instruction in `lane`.
+pub(super) fn evaluate_dual_half(
+    arena: &mut ExprArena,
+    registers: &WaveRegisters,
+    lane: usize,
+    half: DualHalf,
+) -> Result<(Vgpr, ExprId), EvalError> {
+    let value = match half {
+        DualHalf::Unary { op, src, .. } => evaluate_unary_op(arena, registers, lane, op, src)?,
+        DualHalf::Bin { op, src0, src1, .. } => {
+            evaluate_bin_op(arena, registers, lane, op, src0, src1)?
+        }
+    };
+    Ok((half.dst(), value))
+}
+
 /// `op(srcs)` in `lane`, each source read as a word.
 pub(super) fn evaluate_ternary_op(
     arena: &mut ExprArena,
@@ -135,7 +151,6 @@ fn lshr32(arena: &mut ExprArena, value: ExprId, shift: ExprId) -> ExprId {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ir::Vgpr;
 
     /// `value << count` in one lane, with the count as a constant.
     fn shift(arena: &mut ExprArena, value: ExprId, count: u32) -> Result<ExprId, EvalError> {
