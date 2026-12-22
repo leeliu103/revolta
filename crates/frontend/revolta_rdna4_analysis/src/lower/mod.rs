@@ -130,6 +130,21 @@ fn lower_instruction(instruction: &Instruction) -> Result<LoweredInstr, &'static
         ("v_max_num_f32_e32", operands) => lower_bin_op(ir::BinOp::MaxF32, operands),
         ("v_mov_b32_e32", operands) => lower_unary_op(ir::UnaryOp::Mov32, operands),
         ("v_add_lshl_u32", operands) => lower_ternary_op(ir::TernaryOp::AddLShl32, operands),
+        ("v_fma_f32", [dst, src0, src1, src2]) => Ok(FmaF32 {
+            dst: vgpr(dst).ok_or("expected one destination VGPR")?,
+            src0: bin_op_source(src0)
+                .ok_or("expected a VGPR, an SGPR or a constant first source")?,
+            src1: bin_op_source(src1)
+                .ok_or("expected a VGPR, an SGPR or a constant second source")?,
+            src2: bin_op_source(src2)
+                .ok_or("expected a VGPR, an SGPR or a constant third source")?,
+        }),
+        ("v_fmac_f32_e32", [dst, src0, src1]) => Ok(FmacF32 {
+            dst: vgpr(dst).ok_or("expected one destination VGPR")?,
+            src0: bin_op_source(src0)
+                .ok_or("expected a VGPR, an SGPR or a 32-bit constant first source")?,
+            src1: vgpr(src1).ok_or("expected one VGPR second source")?,
+        }),
         ("global_load_b32", [dst, vaddr, saddr, offset @ ..]) => Ok(GlobalLoad {
             dst: GlobalLoadDst::B32(vgpr(dst).ok_or("expected one destination VGPR")?),
             address: global_address(vaddr, saddr, offset)?,
@@ -160,8 +175,8 @@ fn lower_instruction(instruction: &Instruction) -> Result<LoweredInstr, &'static
         ("s_endpgm", []) => Ok(EndPgm),
         (
             "s_load_b32" | "s_load_b64" | "s_load_b128" | "s_load_b256" | "global_load_b32"
-            | "global_load_b96" | "global_store_b32" | "s_wait_loadcnt" | "s_wait_kmcnt"
-            | "s_clause" | "s_endpgm",
+            | "global_load_b96" | "global_store_b32" | "v_fma_f32" | "v_fmac_f32_e32"
+            | "s_wait_loadcnt" | "s_wait_kmcnt" | "s_clause" | "s_endpgm",
             _,
         ) => Err("unsupported operand count"),
         _ => Err(UNKNOWN_OPCODE),

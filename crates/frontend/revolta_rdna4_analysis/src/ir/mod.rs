@@ -158,6 +158,19 @@ pub enum LoweredInstr {
         dst: Vgpr,
         srcs: [Vop3Src; 3],
     },
+    /// `dst = src0 * src1 + src2`.
+    FmaF32 {
+        dst: Vgpr,
+        src0: Vop3Src,
+        src1: Vop3Src,
+        src2: Vop3Src,
+    },
+    /// `dst = src0 * src1 + dst`.
+    FmacF32 {
+        dst: Vgpr,
+        src0: Vop3Src,
+        src1: Vgpr,
+    },
     /// Two operations issued as one instruction: in each lane both halves read their sources
     /// before either writes.
     Dual {
@@ -193,6 +206,8 @@ impl LoweredInstr {
             Self::BinOp { .. } => "vector op",
             Self::UnaryOp { .. } => "vector op (1 source)",
             Self::TernaryOp { .. } => "vector op (3 sources)",
+            Self::FmaF32 { .. } => "v_fma_f32",
+            Self::FmacF32 { .. } => "v_fmac_f32",
             Self::Dual { .. } => "vector op (dual)",
             Self::GlobalLoad { .. } => "global_load",
             Self::GlobalStore { .. } => "global_store",

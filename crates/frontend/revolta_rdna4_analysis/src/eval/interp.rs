@@ -2,7 +2,7 @@
 
 use id_collections::IdVec;
 use revolta_expr::FullOutputs;
-use revolta_expr::symbolic_full::ExprArena;
+use revolta_expr::symbolic_full::{ExprArena, Type, Width};
 use revolta_graph::{EventGraph, GraphBuilder, Provenance};
 
 use crate::ir::{InstrId, LoweredInstr, LoweredKernel};
@@ -110,6 +110,8 @@ impl<'a> Interpreter<'a> {
             | LoweredInstr::BinOp { .. }
             | LoweredInstr::UnaryOp { .. }
             | LoweredInstr::TernaryOp { .. }
+            | LoweredInstr::FmaF32 { .. }
+            | LoweredInstr::FmacF32 { .. }
             | LoweredInstr::Dual { .. }
             | LoweredInstr::GlobalLoad { .. }
             | LoweredInstr::GlobalStore { .. } => self.execute_value(wave, instruction)?,
@@ -125,6 +127,8 @@ impl<'a> Interpreter<'a> {
             LoweredInstr::BinOp { .. }
             | LoweredInstr::UnaryOp { .. }
             | LoweredInstr::TernaryOp { .. }
+            | LoweredInstr::FmaF32 { .. }
+            | LoweredInstr::FmacF32 { .. }
             | LoweredInstr::Dual { .. }
             | LoweredInstr::GlobalLoad { .. }
             | LoweredInstr::GlobalStore { .. } => {
@@ -170,6 +174,25 @@ impl<'a> Interpreter<'a> {
             }
             LoweredInstr::TernaryOp { op, dst, srcs } => {
                 let result = evaluate_ternary_op(&mut self.arena, registers, lane, *op, *srcs)?;
+                registers.write_vgpr(lane, *dst, result)
+            }
+            LoweredInstr::FmaF32 {
+                dst,
+                src0,
+                src1,
+                src2,
+            } => {
+                let a = registers.read_f32_src(&mut self.arena, lane, *src0)?;
+                let b = registers.read_f32_src(&mut self.arena, lane, *src1)?;
+                let c = registers.read_f32_src(&mut self.arena, lane, *src2)?;
+                let result = self.arena.fma(Type::Float(Width(32)), a, b, c);
+                registers.write_vgpr(lane, *dst, result)
+            }
+            LoweredInstr::FmacF32 { dst, src0, src1 } => {
+                let a = registers.read_f32_src(&mut self.arena, lane, *src0)?;
+                let b = registers.read_f32(&mut self.arena, lane, *src1)?;
+                let c = registers.read_f32(&mut self.arena, lane, *dst)?;
+                let result = self.arena.fma(Type::Float(Width(32)), a, b, c);
                 registers.write_vgpr(lane, *dst, result)
             }
             LoweredInstr::Dual { halves } => {
@@ -330,6 +353,30 @@ mod tests {
         // The shift read the 100 that the move replaced; the two moves swapped their registers.
         assert_eq!([value(10), value(11)], [Some(5), Some(400)]);
         assert_eq!([value(20), value(21)], [Some(0x222), Some(0x111)]);
+    }
+
+    #[test]
+    fn multiplies_and_adds_floats_in_one_instruction() {
+        let fma = "v_fma_f32 v4, v1, v2, v3";
+        let fmac = "v_fmac_f32_e32 v4, 2.0, v1";
+        let lines = COPY.replace("v_lshlrev_b32_e32 v0, 2, v0", &format!("{fma}\n\t{fmac}"));
+        let kernel = lower(&lines);
+        let mut interp = interpreter(&kernel, &[]);
+
+        let name = interp.arena.intern_string("x");
+        for reg in [1, 2, 3] {
+            let element = interp.arena.input_element(name, u64::from(reg));
+            let registers = &mut interp.waves[WAVE].registers;
+            registers.write_vgpr(0, Vgpr(reg), element).unwrap();
+        }
+        let instructions = kernel.instructions.as_slice();
+
+        interp.execute_lane(WAVE, 0, &instructions[1]).unwrap();
+        assert_eq!(vgpr(&interp, 0, 4).unwrap(), "fma(x[1], x[2], x[3])");
+
+        interp.execute_lane(WAVE, 0, &instructions[2]).unwrap();
+        let accumulated = "fma(2, x[1], fma(x[1], x[2], x[3]))";
+        assert_eq!(vgpr(&interp, 0, 4).unwrap(), accumulated);
     }
 
     #[test]
