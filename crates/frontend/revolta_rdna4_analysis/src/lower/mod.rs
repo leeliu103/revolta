@@ -158,6 +158,7 @@ fn lower_instruction(instruction: &Instruction) -> Result<LoweredInstr, &'static
             src: GlobalStoreSrc::B32(vgpr(src).ok_or("expected one source VGPR")?),
             address: global_address(vaddr, saddr, offset)?,
         }),
+        ("global_inv", []) => Ok(GlobalInv),
         ("ds_store_b32", [addr, data, offset @ ..]) => Ok(DsStore {
             addr: vgpr(addr).ok_or("expected one address VGPR")?,
             offset: lds_offset(offset)?,

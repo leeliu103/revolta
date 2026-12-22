@@ -234,6 +234,9 @@ pub enum LoweredInstr {
         addr: Vgpr,
         offset: u16,
     },
+    /// `global_inv` drops the cached global memory, which changes no modeled state. It counts on
+    /// the load counter as a load does, without writing a register.
+    GlobalInv,
     /// An omitted counter is unconstrained, not an implicit wait for zero.
     WaitCnt {
         loadcnt: Option<u8>,
@@ -262,6 +265,7 @@ impl LoweredInstr {
             Self::Dual { .. } => "vector op (dual)",
             Self::GlobalLoad { .. } => "global_load",
             Self::GlobalStore { .. } => "global_store",
+            Self::GlobalInv => "global_inv",
             Self::DsStore { .. } => "ds_store",
             Self::DsLoad { .. } => "ds_load",
             Self::WaitCnt { .. } => "s_wait",

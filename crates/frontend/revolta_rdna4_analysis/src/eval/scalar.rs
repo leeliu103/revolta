@@ -76,6 +76,11 @@ impl Interpreter<'_> {
                 }
                 Ok(())
             }
+            LoweredInstr::GlobalInv => {
+                // One more entry for `s_wait_loadcnt` to count, with no register to complete.
+                self.waves[wave].load_in_flight.push_back(Vec::new());
+                Ok(())
+            }
             LoweredInstr::Clause | LoweredInstr::DelayAlu => Ok(()),
             _ => Err(EvalError::UnsupportedInstruction),
         }

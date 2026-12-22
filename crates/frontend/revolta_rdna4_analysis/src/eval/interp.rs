@@ -121,9 +121,10 @@ impl<'a> Interpreter<'a> {
                 self.waves[wave].status = Status::Exited;
                 return Ok(());
             }
-            LoweredInstr::WaitCnt { .. } | LoweredInstr::Clause | LoweredInstr::DelayAlu => {
-                self.execute_scalar(wave, instruction)?;
-            }
+            LoweredInstr::GlobalInv
+            | LoweredInstr::WaitCnt { .. }
+            | LoweredInstr::Clause
+            | LoweredInstr::DelayAlu => self.execute_scalar(wave, instruction)?,
             LoweredInstr::DsStore { .. } | LoweredInstr::DsLoad { .. } => {
                 self.execute_ds(wave, pc, instruction)?;
             }
@@ -165,7 +166,8 @@ impl<'a> Interpreter<'a> {
                 }
                 Ok(())
             }
-            LoweredInstr::DsStore { .. }
+            LoweredInstr::GlobalInv
+            | LoweredInstr::DsStore { .. }
             | LoweredInstr::DsLoad { .. }
             | LoweredInstr::WaitCnt { .. }
             | LoweredInstr::Clause
@@ -335,7 +337,9 @@ mod tests {
         steps
             .iter()
             .try_for_each(|&step| match &instructions[step] {
-                wait @ LoweredInstr::WaitCnt { .. } => interp.execute_scalar(WAVE, wait),
+                scalar @ (LoweredInstr::WaitCnt { .. } | LoweredInstr::GlobalInv) => {
+                    interp.execute_scalar(WAVE, scalar)
+                }
                 instruction => interp.execute_value(WAVE, instruction),
             })
     }
@@ -607,6 +611,31 @@ mod tests {
 
         assert_eq!(vgpr(&interp, 31, 1).unwrap(), "in[63]");
         assert_eq!(vgpr(&interp, 31, 2), Err(pending));
+    }
+
+    #[test]
+    fn a_cache_invalidation_counts_as_a_load_in_flight() {
+        let wait = "s_wait_loadcnt 0x0";
+        let loaded = |lines: &str| {
+            let kernel = lower(&COPY.replace(wait, lines));
+            let mut interp = interpreter(&kernel, &arrays(64));
+            run(&mut interp, &kernel, &[0, 1, 2, 3, 4, 5]).unwrap();
+            vgpr(&interp, 0, 1)
+        };
+
+        // The wait leaves the invalidation outstanding and completes the load before it.
+        let counted = "global_inv scope:SCOPE_SE\n\ts_wait_loadcnt 0x1";
+        assert_eq!(loaded(counted).unwrap(), "in[32]");
+
+        // Without it, the same wait leaves the load itself outstanding.
+        let pending = EvalError::PendingVgpr {
+            lane: 0,
+            reg: Vgpr(1),
+        };
+        assert_eq!(
+            loaded("s_wait_loadcnt 0x1\n\ts_wait_loadcnt 0x1"),
+            Err(pending)
+        );
     }
 
     #[test]
