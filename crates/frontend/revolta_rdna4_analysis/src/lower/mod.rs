@@ -235,10 +235,18 @@ fn vgpr(operand: &Operand) -> Option<Vgpr> {
 
 /// A source: a 32-bit literal is its bits, as an inline constant is.
 fn bin_op_source(operand: &Operand) -> Option<Vop3Src> {
-    word(operand)
+    constant(operand)
         .map(Vop3Src::Inline)
         .or_else(|| vgpr(operand).map(Vop3Src::Vgpr))
         .or_else(|| sgpr(operand).map(Vop3Src::Sgpr))
+}
+
+/// A 32-bit literal or an inline constant, as the 32 bits of the operand.
+fn constant(operand: &Operand) -> Option<u32> {
+    match operand {
+        Operand::InlineFloat(bits) => Some(*bits),
+        _ => word(operand),
+    }
 }
 
 /// A 32-bit literal is its bits; a negative one is an inline constant in two's complement.

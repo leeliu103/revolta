@@ -36,4 +36,6 @@ pub enum Operand {
     },
     /// An integer literal.
     Imm(i64),
+    /// One of the inline float constants ±0.5, ±1.0, ±2.0 and ±4.0, as its f32 bits.
+    InlineFloat(u32),
 }

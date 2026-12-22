@@ -18,6 +18,9 @@ fn integer(text: &str) -> Option<u64> {
     }
 }
 
+/// The inline float constants RDNA 4 encodes without a literal, as Clang prints them.
+const INLINE_FLOATS: [f32; 8] = [0.5, -0.5, 1.0, -1.0, 2.0, -2.0, 4.0, -4.0];
+
 /// Parse a signed decimal or hexadecimal integer.
 fn signed_integer(text: &str) -> Option<i64> {
     match text.strip_prefix('-') {
@@ -30,6 +33,12 @@ fn signed_integer(text: &str) -> Option<i64> {
 fn operand(text: &str) -> Option<Operand> {
     if let Some(value) = signed_integer(text) {
         return Some(Operand::Imm(value));
+    }
+    if text.contains('.') {
+        let value = text.parse::<f32>().ok()?;
+        return INLINE_FLOATS
+            .contains(&value)
+            .then_some(Operand::InlineFloat(value.to_bits()));
     }
     let file = match text.chars().next()? {
         's' => RegFile::Scalar,
@@ -200,6 +209,15 @@ mod tests {
         assert_eq!(kernel.descriptor["kernarg_size"], 16);
         assert_eq!(kernel.descriptor["wavefront_size32"], 1);
         assert_eq!(kernel.descriptor["next_free_vgpr"], 2);
+    }
+
+    #[test]
+    fn parses_the_inline_float_constants() {
+        let float = |value: f32| Some(Operand::InlineFloat(value.to_bits()));
+
+        assert_eq!(operand("1.0"), float(1.0));
+        assert_eq!(operand("-0.5"), float(-0.5));
+        assert_eq!(operand("1.5"), None);
     }
 
     #[test]
