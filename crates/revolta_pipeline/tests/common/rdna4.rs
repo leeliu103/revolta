@@ -17,10 +17,15 @@ pub const WORKITEMS: u32 = 64;
 
 /// An array of one word per work-item of `check_run`'s workgroup.
 pub fn array(name: &str, base: u64, kind: ArrayKind) -> ArrayDef {
+    array_of(name, base, u64::from(WORKITEMS), kind)
+}
+
+/// An array of `len` words.
+pub fn array_of(name: &str, base: u64, len: u64, kind: ArrayKind) -> ArrayDef {
     ArrayDef {
         name: name.into(),
         base,
-        len: u64::from(WORKITEMS),
+        len,
         kind,
     }
 }

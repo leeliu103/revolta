@@ -4,7 +4,7 @@
 
 use crate::common;
 
-use common::rdna4::array;
+use common::rdna4::{array, array_of};
 use revolta_rdna4_analysis::ArrayKind;
 use revolta_rdna4_analysis::OutputType::{F32, U32};
 
@@ -62,6 +62,20 @@ fn constant_outputs_follow_their_declared_types() {
         &[
             array("floats", 0x10000, ArrayKind::Output(F32)),
             array("words", 0x20000, ArrayKind::Output(U32)),
+        ],
+    );
+}
+
+// Test that each output of the 8 x 8 image sums its 3 x 3 window of the 10 x 10 input,
+// weighted by the shared filter.
+#[test]
+fn the_convolution_2d_kernel_writes_its_expected_outputs() {
+    common::rdna4::check_run(
+        "success/convolution_2d",
+        &[
+            array_of("input", 0x10000, 10 * 10, ArrayKind::Input),
+            array_of("filter", 0x20000, 3 * 3, ArrayKind::Input),
+            array("output", 0x30000, ArrayKind::Output(F32)),
         ],
     );
 }
