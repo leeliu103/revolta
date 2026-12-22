@@ -18,7 +18,9 @@ enum OperandType {
 
 fn operand_type(op: BinOp) -> OperandType {
     match op {
-        BinOp::And32 | BinOp::Or32 | BinOp::LShlRev32 | BinOp::LShrRev32 => OperandType::Word,
+        BinOp::And32 | BinOp::Or32 | BinOp::Xor32 | BinOp::LShlRev32 | BinOp::LShrRev32 => {
+            OperandType::Word
+        }
         BinOp::AddF32 | BinOp::MaxF32 => OperandType::F32,
     }
 }
@@ -50,6 +52,7 @@ pub(super) fn evaluate_bin_op(
     Ok(match op {
         BinOp::And32 => arena.bit_and(B32, a, b),
         BinOp::Or32 => arena.bit_or(B32, a, b),
+        BinOp::Xor32 => arena.bit_xor(B32, a, b),
         BinOp::LShlRev32 => shl32(arena, b, a),
         BinOp::LShrRev32 => lshr32(arena, b, a),
         BinOp::AddF32 => arena.add(F32, a, b),
@@ -299,7 +302,7 @@ mod tests {
     }
 
     #[test]
-    fn ands_and_ors_words() {
+    fn ands_ors_and_xors_words() {
         let mut arena = ExprArena::new();
 
         assert_eq!(word_op(&mut arena, BinOp::And32, 56, 0xffff_ffff), Some(56));
@@ -307,6 +310,9 @@ mod tests {
 
         assert_eq!(word_op(&mut arena, BinOp::Or32, 28, 0x60), Some(0x7c));
         assert_eq!(word_op(&mut arena, BinOp::Or32, 28, 0x14), Some(0x1c));
+
+        assert_eq!(word_op(&mut arena, BinOp::Xor32, 64, 0x45), Some(5));
+        assert_eq!(word_op(&mut arena, BinOp::Xor32, 64, 5), Some(0x45));
     }
 
     #[test]
