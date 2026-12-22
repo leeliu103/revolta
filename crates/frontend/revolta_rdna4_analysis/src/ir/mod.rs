@@ -110,6 +110,9 @@ pub enum LoweredInstr {
         loadcnt: Option<u8>,
         kmcnt: Option<u8>,
     },
+    /// `s_clause` groups the memory instructions behind it for the hardware; the grouping
+    /// changes no modeled state.
+    Clause,
     EndPgm,
 }
 
@@ -122,6 +125,7 @@ impl LoweredInstr {
             Self::GlobalLoad { .. } => "global_load",
             Self::GlobalStore { .. } => "global_store",
             Self::WaitCnt { .. } => "s_wait",
+            Self::Clause => "s_clause",
             Self::EndPgm => "s_endpgm",
         }
     }

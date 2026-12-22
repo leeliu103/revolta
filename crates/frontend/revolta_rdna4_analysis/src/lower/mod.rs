@@ -124,10 +124,15 @@ fn lower_instruction(instruction: &Instruction) -> Result<LoweredInstr, &'static
             loadcnt: None,
             kmcnt: Some(wait_count(count, 31)?),
         }),
+        // RDNA 4's S_CLAUSE holds the clause's length less one in SIMM16[5:0].
+        ("s_clause", [length]) => {
+            immediate(length, 63).ok_or("expected a clause length from 0 to 63")?;
+            Ok(Clause)
+        }
         ("s_endpgm", []) => Ok(EndPgm),
         (
             "s_load_b64" | "s_load_b128" | "global_load_b32" | "global_store_b32"
-            | "s_wait_loadcnt" | "s_wait_kmcnt" | "s_endpgm",
+            | "s_wait_loadcnt" | "s_wait_kmcnt" | "s_clause" | "s_endpgm",
             _,
         ) => Err("unsupported operand count"),
         _ => Err(UNKNOWN_OPCODE),
@@ -328,6 +333,14 @@ mod tests {
                 2,
                 "s_wait_kmcnt".into(),
                 "unsupported wait counter or value"
+            )
+        );
+        assert_eq!(
+            instruction_error(&with("s_wait_kmcnt 0x0", "s_clause 0x40")),
+            (
+                2,
+                "s_clause".into(),
+                "expected a clause length from 0 to 63"
             )
         );
         assert_eq!(

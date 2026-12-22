@@ -102,7 +102,9 @@ impl<'a> Interpreter<'a> {
                 self.waves[wave].status = Status::Exited;
                 return Ok(());
             }
-            LoweredInstr::WaitCnt { .. } => self.execute_scalar(wave, instruction)?,
+            LoweredInstr::WaitCnt { .. } | LoweredInstr::Clause => {
+                self.execute_scalar(wave, instruction)?;
+            }
             // Every other instruction computes register values or accesses global memory.
             LoweredInstr::ScalarLoad { .. }
             | LoweredInstr::BinOp { .. }
@@ -131,7 +133,7 @@ impl<'a> Interpreter<'a> {
                 }
                 Ok(())
             }
-            LoweredInstr::WaitCnt { .. } | LoweredInstr::EndPgm => {
+            LoweredInstr::WaitCnt { .. } | LoweredInstr::Clause | LoweredInstr::EndPgm => {
                 Err(EvalError::UnsupportedInstruction)
             }
         }
@@ -282,6 +284,14 @@ mod tests {
 
         assert_eq!(terminal, Terminal::Completed);
         assert_eq!(elements, expected);
+    }
+
+    #[test]
+    fn a_clause_changes_no_output() {
+        let load = "global_load_b32 v1, v0, s[0:1]";
+        let with_clause = COPY.replace(load, "s_clause 0x0\n\tglobal_load_b32 v1, v0, s[0:1]");
+
+        assert_eq!(run_kernel(&with_clause, 64), run_kernel(COPY, 64));
     }
 
     #[test]

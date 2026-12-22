@@ -61,6 +61,7 @@ impl Interpreter<'_> {
                 }
                 Ok(())
             }
+            LoweredInstr::Clause => Ok(()),
             _ => Err(EvalError::UnsupportedInstruction),
         }
     }
