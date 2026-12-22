@@ -105,7 +105,9 @@ fn lower_instruction(instruction: &Instruction) -> Result<LoweredInstr, &'static
             base,
             offset,
         ),
+        ("v_and_b32_e32", operands) => lower_bin_op(ir::BinOp::And32, operands),
         ("v_lshlrev_b32_e32", operands) => lower_bin_op(ir::BinOp::LShlRev32, operands),
+        ("v_lshrrev_b32_e32", operands) => lower_bin_op(ir::BinOp::LShrRev32, operands),
         ("v_add_f32_e32", operands) => lower_bin_op(ir::BinOp::AddF32, operands),
         ("v_max_num_f32_e32", operands) => lower_bin_op(ir::BinOp::MaxF32, operands),
         ("global_load_b32", [dst, vaddr, saddr]) => Ok(GlobalLoad {

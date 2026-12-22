@@ -78,8 +78,11 @@ pub struct GlobalAddress {
 /// as floats. Shifts use the count's low five bits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BinOp {
+    And32,
     /// `src1 << src0`.
     LShlRev32,
+    /// The logical `src1 >> src0`.
+    LShrRev32,
     AddF32,
     MaxF32,
 }
