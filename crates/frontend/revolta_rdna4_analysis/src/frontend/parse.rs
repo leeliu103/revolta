@@ -30,9 +30,17 @@ fn operation(text: &str) -> Result<Instruction, String> {
     if rest.contains(',') && rest.split(',').any(|piece| piece.trim().is_empty()) {
         return Err(format!("empty operand in {text:?}"));
     }
+    // Keep a register range such as s[0:1] in one operand.
+    let mut in_brackets = false;
     let operands = rest
-        .split(',')
-        .map(str::trim)
+        .split(|ch: char| {
+            match ch {
+                '[' | '(' => in_brackets = true,
+                ']' | ')' => in_brackets = false,
+                _ => {}
+            }
+            !in_brackets && matches!(ch, ',' | ' ' | '\t')
+        })
         .filter(|piece| !piece.is_empty())
         .map(|piece| {
             operand(piece).ok_or_else(|| format!("unsupported operand {piece:?} in {text:?}"))
@@ -57,6 +65,9 @@ fn signed_integer(text: &str) -> Option<i64> {
 fn operand(text: &str) -> Option<Operand> {
     if let Some(value) = signed_integer(text) {
         return Some(Operand::Imm(value));
+    }
+    if let Some(offset) = text.strip_prefix("offset:") {
+        return signed_integer(offset).map(Operand::Offset);
     }
     if text.contains('.') {
         let value = text.parse::<f32>().ok()?;
@@ -242,6 +253,16 @@ mod tests {
 
         assert_eq!(kernel.instructions.len(), 7);
         assert_eq!(kernel.instructions[1], first);
+    }
+
+    #[test]
+    fn splits_operands_at_commas_and_spaces() {
+        let load = "global_load_b32 v1, v0, s[0:1]";
+        let source = COPY.replace(load, "global_load_b32 v1, v0, s[0:1] offset:40");
+        let kernel = parse_kernel(&source, "copy").unwrap();
+
+        let operands = [vgpr(1), vgpr(0), sgpr(0, 1), Operand::Offset(40)];
+        assert_eq!(kernel.instructions[3], instr("global_load_b32", &operands));
     }
 
     #[test]

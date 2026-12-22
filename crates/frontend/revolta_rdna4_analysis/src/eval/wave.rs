@@ -214,7 +214,7 @@ impl WaveRegisters {
     }
 
     /// The address `lane` accesses in a global instruction: an SGPR-pair base plus a 32-bit
-    /// VGPR offset, which gfx1201 zero-extends.
+    /// VGPR offset, which gfx1201 zero-extends, plus the instruction's immediate offset.
     pub fn global_address(
         &self,
         arena: &ExprArena,
@@ -224,6 +224,7 @@ impl WaveRegisters {
         let base = self.read_concrete_address(arena, address.saddr)?;
         let offset = self.read_concrete_address_vgpr(arena, lane, address.vaddr)?;
         base.checked_add(u64::from(offset))
+            .and_then(|sum| sum.checked_add_signed(i64::from(address.offset)))
             .ok_or(EvalError::AddressOverflow)
     }
 

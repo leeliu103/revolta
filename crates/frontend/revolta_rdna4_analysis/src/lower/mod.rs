@@ -116,13 +116,13 @@ fn lower_instruction(instruction: &Instruction) -> Result<LoweredInstr, &'static
         ("v_max_num_f32_e32", operands) => lower_bin_op(ir::BinOp::MaxF32, operands),
         ("v_mov_b32_e32", operands) => lower_unary_op(ir::UnaryOp::Mov32, operands),
         ("v_add_lshl_u32", operands) => lower_ternary_op(ir::TernaryOp::AddLShl32, operands),
-        ("global_load_b32", [dst, vaddr, saddr]) => Ok(GlobalLoad {
+        ("global_load_b32", [dst, vaddr, saddr, offset @ ..]) => Ok(GlobalLoad {
             dst: GlobalLoadDst::B32(vgpr(dst).ok_or("expected one destination VGPR")?),
-            address: global_address(vaddr, saddr)?,
+            address: global_address(vaddr, saddr, offset)?,
         }),
-        ("global_store_b32", [vaddr, src, saddr]) => Ok(GlobalStore {
+        ("global_store_b32", [vaddr, src, saddr, offset @ ..]) => Ok(GlobalStore {
             src: GlobalStoreSrc::B32(vgpr(src).ok_or("expected one source VGPR")?),
-            address: global_address(vaddr, saddr)?,
+            address: global_address(vaddr, saddr, offset)?,
         }),
         // RDNA 4's S_WAIT_LOADCNT reads SIMM16[5:0] and S_WAIT_KMCNT reads SIMM16[4:0].
         ("s_wait_loadcnt", [count]) => Ok(WaitCnt {
@@ -236,10 +236,24 @@ fn lower_ternary_op(op: ir::TernaryOp, operands: &[Operand]) -> Result<LoweredIn
     })
 }
 
-fn global_address(vaddr: &Operand, saddr: &Operand) -> Result<GlobalAddress, &'static str> {
+/// Global offsets are signed 24-bit from GFX12 on (LLVM's `validateFlatOffset`).
+fn global_address(
+    vaddr: &Operand,
+    saddr: &Operand,
+    offset: &[Operand],
+) -> Result<GlobalAddress, &'static str> {
+    let offset = match offset {
+        [] => 0,
+        [Operand::Offset(offset)] => i32::try_from(*offset)
+            .ok()
+            .filter(|offset| (-0x80_0000..=0x7f_ffff).contains(offset))
+            .ok_or("expected a signed 24-bit byte offset")?,
+        _ => return Err("unsupported operand count"),
+    };
     Ok(GlobalAddress {
         vaddr: vgpr(vaddr).ok_or("expected one address VGPR")?,
         saddr: sgprs(saddr).ok_or("expected an aligned SGPR base pair")?,
+        offset,
     })
 }
 
@@ -366,6 +380,7 @@ mod tests {
                     address: GlobalAddress {
                         vaddr: Vgpr(0),
                         saddr: pointers,
+                        offset: 0,
                     },
                 },
                 WaitCnt {
@@ -377,6 +392,7 @@ mod tests {
                     address: GlobalAddress {
                         vaddr: Vgpr(0),
                         saddr: [Sgpr(2), Sgpr(3)],
+                        offset: 0,
                     },
                 },
                 EndPgm,
@@ -467,6 +483,14 @@ mod tests {
                 0,
                 "s_load_b128".into(),
                 "expected an aligned four-SGPR destination"
+            )
+        );
+        assert_eq!(
+            instruction_error(&with("v1, v0, s[0:1]", "v1, v0, s[0:1] offset:0x800000")),
+            (
+                3,
+                "global_load_b32".into(),
+                "expected a signed 24-bit byte offset"
             )
         );
         assert_eq!(

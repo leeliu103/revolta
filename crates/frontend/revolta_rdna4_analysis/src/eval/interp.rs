@@ -333,6 +333,22 @@ mod tests {
     }
 
     #[test]
+    fn an_address_offset_moves_the_access() {
+        let load = "global_load_b32 v1, v0, s[0:1]";
+        let shifted = COPY.replace(load, "global_load_b32 v1, v0, s[0:1] offset:4");
+
+        let (terminal, elements) = run_kernel(&shifted, 65);
+        let expected: Vec<_> = (0..64).map(|i| (i, format!("in[{}]", i + 1))).collect();
+        assert_eq!((terminal, elements), (Terminal::Completed, expected));
+
+        // A negative offset: work-item 32, the second wave's first, reads the element before.
+        let kernel = lower(&COPY.replace(load, "global_load_b32 v1, v0, s[0:1] offset:-4"));
+        let mut interp = interpreter(&kernel, &arrays(64));
+        run(&mut interp, &kernel, &[0, 1, 2, 3, 4]).unwrap();
+        assert_eq!(vgpr(&interp, 0, 1).unwrap(), "in[31]");
+    }
+
+    #[test]
     fn a_hint_changes_no_output() {
         let load = "global_load_b32 v1, v0, s[0:1]";
         let hinted = |hint: &str| COPY.replace(load, &format!("{hint}\n\t{load}"));

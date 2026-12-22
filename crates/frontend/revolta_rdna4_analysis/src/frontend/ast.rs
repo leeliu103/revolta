@@ -40,4 +40,6 @@ pub enum Operand {
     Imm(i64),
     /// One of the inline float constants ±0.5, ±1.0, ±2.0 and ±4.0, as its f32 bits.
     InlineFloat(u32),
+    /// A memory instruction's `offset:n` byte offset, which may be negative.
+    Offset(i64),
 }

@@ -67,11 +67,13 @@ impl GlobalStoreSrc {
     }
 }
 
-/// A global instruction's address in each lane: an SGPR-pair base plus a 32-bit VGPR offset.
+/// A global instruction's address in each lane: an SGPR-pair base plus a 32-bit VGPR offset,
+/// plus a signed 24-bit immediate byte offset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GlobalAddress {
     pub vaddr: Vgpr,
     pub saddr: [Sgpr; 2],
+    pub offset: i32,
 }
 
 /// A VOP2 operation of two sources: the 32-bit ops read their operands as words, the f32 ops
