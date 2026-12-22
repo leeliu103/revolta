@@ -147,8 +147,8 @@ fn lower_bin_op(op: ir::BinOp, operands: &[Operand]) -> Result<LoweredInstr, &'s
     Ok(LoweredInstr::BinOp {
         op,
         dst: vgpr(dst).ok_or("expected one destination VGPR")?,
-        src0: vop3_src(src0).ok_or("expected a VGPR, an SGPR or a constant first source")?,
-        src1: vop3_src(src1).ok_or("expected a VGPR, an SGPR or a constant second source")?,
+        src0: bin_op_source(src0).ok_or("expected a VGPR, an SGPR or a constant first source")?,
+        src1: bin_op_source(src1).ok_or("expected a VGPR, an SGPR or a constant second source")?,
     })
 }
 
@@ -198,7 +198,8 @@ fn vgpr(operand: &Operand) -> Option<Vgpr> {
     }
 }
 
-fn vop3_src(operand: &Operand) -> Option<Vop3Src> {
+/// A source: a 32-bit literal is its bits, as an inline constant is.
+fn bin_op_source(operand: &Operand) -> Option<Vop3Src> {
     word(operand)
         .map(Vop3Src::Inline)
         .or_else(|| vgpr(operand).map(Vop3Src::Vgpr))
