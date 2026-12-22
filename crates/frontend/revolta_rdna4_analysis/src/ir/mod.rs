@@ -87,6 +87,14 @@ pub enum BinOp {
     MaxF32,
 }
 
+/// A VOP3 operation of three sources, which reads them as words. Shift counts use their low
+/// five bits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TernaryOp {
+    /// `(src0 + src1) << src2`.
+    AddLShl32,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LoweredInstr {
     ScalarLoad {
@@ -100,6 +108,12 @@ pub enum LoweredInstr {
         dst: Vgpr,
         src0: Vop3Src,
         src1: Vop3Src,
+    },
+    /// `dst = op(src0, src1, src2)` in each lane.
+    TernaryOp {
+        op: TernaryOp,
+        dst: Vgpr,
+        srcs: [Vop3Src; 3],
     },
     GlobalLoad {
         dst: GlobalLoadDst,
@@ -129,6 +143,7 @@ impl LoweredInstr {
         match self {
             Self::ScalarLoad { .. } => "s_load",
             Self::BinOp { .. } => "vector op",
+            Self::TernaryOp { .. } => "vector op (3 sources)",
             Self::GlobalLoad { .. } => "global_load",
             Self::GlobalStore { .. } => "global_store",
             Self::WaitCnt { .. } => "s_wait",

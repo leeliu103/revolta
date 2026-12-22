@@ -1,14 +1,15 @@
 //! Vector ALU arithmetic: the value of a binary operation in one lane.
 
-use revolta_expr::symbolic_full::{ExprArena, ExprId, Type, Width};
+use revolta_expr::symbolic_full::{self, ExprArena, ExprId, Type, Width};
 
-use crate::ir::{BinOp, Vop3Src};
+use crate::ir::{BinOp, TernaryOp, Vop3Src};
 
 use super::EvalError;
 use super::wave::{WaveRegisters, concrete_word};
 
 const F32: Type = Type::Float(Width(32));
 const B32: Type = Type::Bits(Width(32));
+const U32: Type = Type::Int(symbolic_full::Signedness::Unsigned, Width(32));
 
 enum OperandType {
     Word,
@@ -52,6 +53,28 @@ pub(super) fn evaluate_bin_op(
         BinOp::LShrRev32 => lshr32(arena, b, a),
         BinOp::AddF32 => arena.add(F32, a, b),
         BinOp::MaxF32 => arena.max(F32, a, b),
+    })
+}
+
+/// `op(srcs)` in `lane`, each source read as a word.
+pub(super) fn evaluate_ternary_op(
+    arena: &mut ExprArena,
+    registers: &WaveRegisters,
+    lane: usize,
+    op: TernaryOp,
+    srcs: [Vop3Src; 3],
+) -> Result<ExprId, EvalError> {
+    let [a, b, c] = srcs.map(|src| registers.read_src(arena, lane, src));
+    let (a, b, c) = (a?, b?, c?);
+
+    // Integer operations need concrete words: a symbolic value is a float, without known bits.
+    concrete_words(arena, lane, [a, b, c])?;
+    Ok(match op {
+        TernaryOp::AddLShl32 => {
+            let sum = arena.add(U32, a, b);
+            let sum = low_word(arena, sum);
+            shl32(arena, sum, c)
+        }
     })
 }
 
@@ -192,6 +215,22 @@ mod tests {
         assert_eq!(shifted(0x8000_0010, 34), Some(0x2000_0004));
         assert_eq!(shifted(0x8000_0010, 32), Some(0x8000_0010));
         assert_eq!(shifted(0x8000_0000, 31), Some(1));
+    }
+
+    #[test]
+    fn adds_then_shifts_left() {
+        let mut arena = ExprArena::new();
+        let registers = WaveRegisters::default();
+        let mut add_lshl = |a, b, count| {
+            let srcs = [a, b, count].map(Vop3Src::Inline);
+            let result =
+                evaluate_ternary_op(&mut arena, &registers, 3, TernaryOp::AddLShl32, srcs).unwrap();
+            arena.as_int_const(result)
+        };
+
+        assert_eq!(add_lshl(3, 4, 2), Some(28));
+        assert_eq!(add_lshl(3, 4, 34), Some(28));
+        assert_eq!(add_lshl(0xffff_ffff, 5, 2), Some(16));
     }
 
     #[test]

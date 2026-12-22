@@ -110,6 +110,7 @@ fn lower_instruction(instruction: &Instruction) -> Result<LoweredInstr, &'static
         ("v_lshrrev_b32_e32", operands) => lower_bin_op(ir::BinOp::LShrRev32, operands),
         ("v_add_f32_e32", operands) => lower_bin_op(ir::BinOp::AddF32, operands),
         ("v_max_num_f32_e32", operands) => lower_bin_op(ir::BinOp::MaxF32, operands),
+        ("v_add_lshl_u32", operands) => lower_ternary_op(ir::TernaryOp::AddLShl32, operands),
         ("global_load_b32", [dst, vaddr, saddr]) => Ok(GlobalLoad {
             dst: GlobalLoadDst::B32(vgpr(dst).ok_or("expected one destination VGPR")?),
             address: global_address(vaddr, saddr)?,
@@ -166,6 +167,23 @@ fn lower_bin_op(op: ir::BinOp, operands: &[Operand]) -> Result<LoweredInstr, &'s
         dst: vgpr(dst).ok_or("expected one destination VGPR")?,
         src0: bin_op_source(src0).ok_or("expected a VGPR, an SGPR or a constant first source")?,
         src1: bin_op_source(src1).ok_or("expected a VGPR, an SGPR or a constant second source")?,
+    })
+}
+
+/// From GFX10 on, a VOP3 source is a register, an inline constant or a 32-bit literal.
+fn lower_ternary_op(op: ir::TernaryOp, operands: &[Operand]) -> Result<LoweredInstr, &'static str> {
+    let [dst, src0, src1, src2] = operands else {
+        return Err("unsupported operand count");
+    };
+    let srcs = [
+        bin_op_source(src0).ok_or("expected a VGPR, an SGPR or a constant first source")?,
+        bin_op_source(src1).ok_or("expected a VGPR, an SGPR or a constant second source")?,
+        bin_op_source(src2).ok_or("expected a VGPR, an SGPR or a constant third source")?,
+    ];
+    Ok(LoweredInstr::TernaryOp {
+        op,
+        dst: vgpr(dst).ok_or("expected one destination VGPR")?,
+        srcs,
     })
 }
 
