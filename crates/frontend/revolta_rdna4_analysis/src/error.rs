@@ -21,6 +21,7 @@ pub enum EvalError {
     GlobalRead { address: u64 },
     GlobalWrite { address: u64 },
     InvalidFloatOutput { address: u64 },
+    InvalidIntegerOutput { address: u64 },
     UnsupportedInstruction,
     MissingEndPgm,
     Launch { message: String },
@@ -102,6 +103,12 @@ impl fmt::Display for EvalError {
                 write!(
                     f,
                     "f32 output at {address:#x} must not be a NaN or wider than 32 bits"
+                )
+            }
+            Self::InvalidIntegerOutput { address } => {
+                write!(
+                    f,
+                    "u32 output at {address:#x} must be a concrete 32-bit word"
                 )
             }
             Self::UnsupportedInstruction => write!(f, "unsupported instruction"),

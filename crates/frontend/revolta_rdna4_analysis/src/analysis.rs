@@ -124,7 +124,7 @@ pub(crate) fn provenance(lowered: &LoweredKernel, launch: &WorkgroupLaunch) -> P
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::eval::ArrayKind;
+    use crate::eval::{ArrayKind, OutputType};
     use crate::frontend::parse::parse_kernel;
 
     const COPY: &str = include_str!("../../../revolta_pipeline/tests/rdna4/success/copy.s");
@@ -148,7 +148,7 @@ mod tests {
         };
         [
             array("in", 0x2000, ArrayKind::Input),
-            array("out", out_base, ArrayKind::Output),
+            array("out", out_base, ArrayKind::Output(OutputType::F32)),
         ]
     }
 

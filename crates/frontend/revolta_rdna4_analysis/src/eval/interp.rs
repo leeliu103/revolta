@@ -226,7 +226,7 @@ impl<'a> Interpreter<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::eval::ArrayKind;
+    use crate::eval::{ArrayKind, OutputType};
     use crate::frontend::parse::parse_kernel;
     use crate::ir::{Sgpr, Vgpr};
     use crate::lower::lower_kernel;
@@ -254,7 +254,7 @@ mod tests {
         };
         [
             array("in", 0x2000, ArrayKind::Input),
-            array("out", 0x3000, ArrayKind::Output),
+            array("out", 0x3000, ArrayKind::Output(OutputType::F32)),
         ]
     }
 

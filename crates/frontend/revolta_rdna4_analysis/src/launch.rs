@@ -25,7 +25,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value};
 
 use crate::analysis::Rdna4AnalysisConfig;
-use crate::eval::{ArrayDef, ArrayKind, WorkgroupLaunch};
+use crate::eval::{ArrayDef, ArrayKind, OutputType, WorkgroupLaunch};
 
 /// Where the kernel argument buffer sits: below the first array a launch file lays out.
 const KERNARG_ADDRESS: u64 = 0x1000;
@@ -88,7 +88,7 @@ fn array(array: PlacedArray) -> Result<ArrayDef, String> {
             ));
         }
         (LaunchKind::In, None) => ArrayKind::Input,
-        (LaunchKind::Out, _) => ArrayKind::Output,
+        (LaunchKind::Out, _) => ArrayKind::Output(OutputType::F32),
         (LaunchKind::Inout | LaunchKind::Index, _) => {
             return Err(format!("array '{}' must be `in` or `out`", array.name));
         }
@@ -160,7 +160,7 @@ mod tests {
 
         assert_eq!(config.launch.workgroup_size, (64, 1, 1));
         assert_eq!(config.launch.grid_size, (2, 1, 1));
-        assert_eq!(config.arrays[1].kind, ArrayKind::Output);
+        assert_eq!(config.arrays[1].kind, ArrayKind::Output(OutputType::F32));
 
         let mut expected = config.arrays[0].base.to_le_bytes().to_vec();
         expected.extend(64i32.to_le_bytes());

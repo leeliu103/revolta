@@ -8,13 +8,19 @@ use revolta_expr::symbolic_full::{ExprArena, ExprId, StringId};
 
 use super::EvalError;
 use super::scalar::KernargBuffer;
-use super::wave::as_f32;
+use super::wave::{as_f32, concrete_word};
+
+/// How each 32-bit output element is interpreted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutputType {
+    F32,
+    U32,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ArrayKind {
     Input,
-    /// Each stored word is interpreted as an f32.
-    Output,
+    Output(OutputType),
 }
 
 /// An array of 32-bit words in global memory: element `i` is at `base + 4 * i`. An input
@@ -99,22 +105,33 @@ impl GlobalMemory {
         Err(EvalError::GlobalRead { address })
     }
 
-    /// Interpret a stored word as an f32 and record its mathematical value. Output elements
-    /// cannot be loaded; a later store replaces them.
+    /// Interpret a stored word according to the output's elements and record its mathematical
+    /// value. Output elements cannot be loaded; a later store replaces them.
     pub fn store_dword(
         &mut self,
         address: u64,
         value: ExprId,
         arena: &mut ExprArena,
     ) -> Result<(), EvalError> {
-        self.regions
+        let output_type = self
+            .regions
             .iter()
-            .filter(|region| region.kind == ArrayKind::Output)
-            .find_map(|region| region.index_of_element(address))
+            .find_map(|region| match region.kind {
+                ArrayKind::Output(ty) if region.index_of_element(address).is_some() => Some(ty),
+                _ => None,
+            })
             .ok_or(EvalError::GlobalWrite { address })?;
 
-        // Decode float constants without changing real expressions.
-        let value = as_f32(arena, value).ok_or(EvalError::InvalidFloatOutput { address })?;
+        // Decode float constants without changing real expressions; integer outputs need known bits.
+        let value = match output_type {
+            OutputType::F32 => {
+                as_f32(arena, value).ok_or(EvalError::InvalidFloatOutput { address })?
+            }
+            OutputType::U32 => {
+                concrete_word(arena, value).ok_or(EvalError::InvalidIntegerOutput { address })?;
+                value
+            }
+        };
         self.written.insert(address, value);
         Ok(())
     }
@@ -129,7 +146,7 @@ impl GlobalMemory {
     pub fn outputs(&self, arena: &ExprArena) -> OutputArrays {
         self.regions
             .iter()
-            .filter(|region| region.kind == ArrayKind::Output)
+            .filter(|region| matches!(region.kind, ArrayKind::Output(_)))
             .map(|region| {
                 let elements = self
                     .written
@@ -244,7 +261,7 @@ mod tests {
         let mut arena = ExprArena::new();
         let arrays = [
             array("in", 0x2000, ArrayKind::Input),
-            array("out", 0x3000, ArrayKind::Output),
+            array("out", 0x3000, ArrayKind::Output(OutputType::F32)),
         ];
         let global = GlobalMemory::new(&arrays, &KERNARG, &mut arena).unwrap();
 
@@ -265,7 +282,7 @@ mod tests {
         let mut arena = ExprArena::new();
         let arrays = [
             array("in", 0x2000, ArrayKind::Input),
-            array("out", 0x3000, ArrayKind::Output),
+            array("out", 0x3000, ArrayKind::Output(OutputType::F32)),
         ];
         let mut global = GlobalMemory::new(&arrays, &KERNARG, &mut arena).unwrap();
 
@@ -288,11 +305,33 @@ mod tests {
     }
 
     #[test]
+    fn an_integer_output_keeps_the_stored_word() {
+        let mut arena = ExprArena::new();
+        let arrays = [
+            array("in", 0x2000, ArrayKind::Input),
+            array("words", 0x3000, ArrayKind::Output(OutputType::U32)),
+        ];
+        let mut global = GlobalMemory::new(&arrays, &KERNARG, &mut arena).unwrap();
+        let one = arena.int(0x3f80_0000);
+        let element = global.load_dword(0x2014, &mut arena).unwrap();
+
+        global.store_dword(0x3004, one, &mut arena).unwrap();
+        let outputs = global.outputs(&arena);
+        assert_eq!(arena.display_expr(outputs[0].1[0].1), "1065353216");
+
+        // A symbolic word has no known bits.
+        assert_eq!(
+            global.store_dword(0x3008, element, &mut arena),
+            Err(EvalError::InvalidIntegerOutput { address: 0x3008 })
+        );
+    }
+
+    #[test]
     fn rejects_stores_it_cannot_record() {
         let mut arena = ExprArena::new();
         let arrays = [
             array("in", 0x2000, ArrayKind::Input),
-            array("out", 0x3000, ArrayKind::Output),
+            array("out", 0x3000, ArrayKind::Output(OutputType::F32)),
         ];
         let mut global = GlobalMemory::new(&arrays, &KERNARG, &mut arena).unwrap();
         let [one, nan] = [0x3f80_0000, 0x7fc0_0000].map(|bits| arena.int(bits));

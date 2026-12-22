@@ -6,6 +6,7 @@ use crate::common;
 
 use common::rdna4::array;
 use revolta_rdna4_analysis::ArrayKind;
+use revolta_rdna4_analysis::OutputType::F32;
 
 #[test]
 fn the_copy_kernel_writes_its_expected_outputs() {
@@ -13,7 +14,7 @@ fn the_copy_kernel_writes_its_expected_outputs() {
         "success/copy",
         &[
             array("in", 0x10000, ArrayKind::Input),
-            array("out", 0x20000, ArrayKind::Output),
+            array("out", 0x20000, ArrayKind::Output(F32)),
         ],
     );
 }
@@ -25,7 +26,7 @@ fn the_add_kernel_writes_its_expected_outputs() {
         &[
             array("a", 0x10000, ArrayKind::Input),
             array("b", 0x20000, ArrayKind::Input),
-            array("out", 0x30000, ArrayKind::Output),
+            array("out", 0x30000, ArrayKind::Output(F32)),
         ],
     );
 }
@@ -36,7 +37,7 @@ fn the_relu_kernel_writes_its_expected_outputs() {
         "success/relu",
         &[
             array("a", 0x10000, ArrayKind::Input),
-            array("out", 0x20000, ArrayKind::Output),
+            array("out", 0x20000, ArrayKind::Output(F32)),
         ],
     );
 }
@@ -48,7 +49,7 @@ fn the_transpose_kernel_writes_its_expected_outputs() {
         "success/transpose",
         &[
             array("a", 0x10000, ArrayKind::Input),
-            array("out", 0x20000, ArrayKind::Output),
+            array("out", 0x20000, ArrayKind::Output(F32)),
         ],
     );
 }
