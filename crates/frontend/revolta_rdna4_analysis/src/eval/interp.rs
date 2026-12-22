@@ -333,6 +333,18 @@ mod tests {
     }
 
     #[test]
+    fn a_wide_load_reads_consecutive_elements() {
+        let load = "global_load_b32 v1, v0, s[0:1]";
+        let wide = COPY.replace(load, "global_load_b96 v[7:9], v0, s[0:1] offset:8");
+        let kernel = lower(&wide);
+        let mut interp = interpreter(&kernel, &arrays(70));
+
+        run(&mut interp, &kernel, &[0, 1, 2, 3, 4]).unwrap();
+        let loaded = [7, 8, 9].map(|reg| vgpr(&interp, 31, reg).unwrap());
+        assert_eq!(loaded, ["in[65]", "in[66]", "in[67]"]);
+    }
+
+    #[test]
     fn an_address_offset_moves_the_access() {
         let load = "global_load_b32 v1, v0, s[0:1]";
         let shifted = COPY.replace(load, "global_load_b32 v1, v0, s[0:1] offset:4");

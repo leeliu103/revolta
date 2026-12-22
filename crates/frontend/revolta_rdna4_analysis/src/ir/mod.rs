@@ -39,16 +39,18 @@ pub enum ScalarLoadDst {
     B128([Sgpr; 4]),
 }
 
-/// The VGPRs a global load writes, one per 32 bits: a single VGPR.
+/// The VGPRs a global load writes, one per 32 bits: a single VGPR or a tuple of three.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GlobalLoadDst {
     B32(Vgpr),
+    B96([Vgpr; 3]),
 }
 
 impl GlobalLoadDst {
     pub fn regs(&self) -> &[Vgpr] {
         match self {
             Self::B32(reg) => std::slice::from_ref(reg),
+            Self::B96(regs) => regs,
         }
     }
 }

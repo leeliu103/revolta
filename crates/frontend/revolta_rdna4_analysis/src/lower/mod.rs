@@ -120,6 +120,10 @@ fn lower_instruction(instruction: &Instruction) -> Result<LoweredInstr, &'static
             dst: GlobalLoadDst::B32(vgpr(dst).ok_or("expected one destination VGPR")?),
             address: global_address(vaddr, saddr, offset)?,
         }),
+        ("global_load_b96", [dst, vaddr, saddr, offset @ ..]) => Ok(GlobalLoad {
+            dst: GlobalLoadDst::B96(vgprs(dst).ok_or("expected a three-VGPR destination")?),
+            address: global_address(vaddr, saddr, offset)?,
+        }),
         ("global_store_b32", [vaddr, src, saddr, offset @ ..]) => Ok(GlobalStore {
             src: GlobalStoreSrc::B32(vgpr(src).ok_or("expected one source VGPR")?),
             address: global_address(vaddr, saddr, offset)?,
@@ -141,8 +145,8 @@ fn lower_instruction(instruction: &Instruction) -> Result<LoweredInstr, &'static
         ("s_delay_alu", []) => Ok(DelayAlu),
         ("s_endpgm", []) => Ok(EndPgm),
         (
-            "s_load_b64" | "s_load_b128" | "global_load_b32" | "global_store_b32"
-            | "s_wait_loadcnt" | "s_wait_kmcnt" | "s_clause" | "s_endpgm",
+            "s_load_b64" | "s_load_b128" | "global_load_b32" | "global_load_b96"
+            | "global_store_b32" | "s_wait_loadcnt" | "s_wait_kmcnt" | "s_clause" | "s_endpgm",
             _,
         ) => Err("unsupported operand count"),
         _ => Err(UNKNOWN_OPCODE),
@@ -286,14 +290,24 @@ fn sgpr(operand: &Operand) -> Option<Sgpr> {
 }
 
 fn vgpr(operand: &Operand) -> Option<Vgpr> {
-    match *operand {
-        Operand::Reg {
-            file: RegFile::Vector,
-            first,
-            last,
-        } if first == last => u8::try_from(first).ok().map(Vgpr),
-        _ => None,
-    }
+    vgprs(operand).map(|[reg]| reg)
+}
+
+/// The registers of an `N`-VGPR operand. gfx1201 lets a VGPR tuple start at any register.
+fn vgprs<const N: usize>(operand: &Operand) -> Option<[Vgpr; N]> {
+    let Operand::Reg {
+        file: RegFile::Vector,
+        first,
+        last,
+    } = *operand
+    else {
+        return None;
+    };
+    let first = u8::try_from(first).ok()?;
+    let last = u8::try_from(last).ok()?;
+
+    let count = usize::from(last.checked_sub(first)?) + 1;
+    (count == N).then(|| std::array::from_fn(|i| Vgpr(first + i as u8)))
 }
 
 /// A source: a 32-bit literal is its bits, as an inline constant is.
