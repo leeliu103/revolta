@@ -6,7 +6,7 @@ use crate::common;
 
 use common::rdna4::array;
 use revolta_rdna4_analysis::ArrayKind;
-use revolta_rdna4_analysis::OutputType::F32;
+use revolta_rdna4_analysis::OutputType::{F32, U32};
 
 #[test]
 fn the_copy_kernel_writes_its_expected_outputs() {
@@ -50,6 +50,18 @@ fn the_transpose_kernel_writes_its_expected_outputs() {
         &[
             array("a", 0x10000, ArrayKind::Input),
             array("out", 0x20000, ArrayKind::Output(F32)),
+        ],
+    );
+}
+
+// Test that the same stored bits become real constants in float outputs and words in integer outputs.
+#[test]
+fn constant_outputs_follow_their_declared_types() {
+    common::rdna4::check_run(
+        "success/output_constants",
+        &[
+            array("floats", 0x10000, ArrayKind::Output(F32)),
+            array("words", 0x20000, ArrayKind::Output(U32)),
         ],
     );
 }

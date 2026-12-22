@@ -6,3 +6,4 @@
 mod common;
 
 mod accepted_tests;
+mod rejected_tests;

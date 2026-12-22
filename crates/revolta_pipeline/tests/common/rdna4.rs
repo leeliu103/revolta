@@ -8,7 +8,9 @@ use std::path::{Path, PathBuf};
 use revolta_expr::SymbolicOutputs;
 use revolta_graph::{GraphConclusion, check_graph};
 use revolta_rdna4_analysis::frontend::parse::parse_kernel;
-use revolta_rdna4_analysis::{ArrayDef, ArrayKind, Terminal, WorkgroupLaunch, analyze};
+use revolta_rdna4_analysis::{
+    AnalysisError, AnalysisResult, ArrayDef, ArrayKind, Terminal, WorkgroupLaunch, analyze,
+};
 
 const KERNARG_ADDRESS: u64 = 0x1000;
 pub const WORKITEMS: u32 = 64;
@@ -54,6 +56,31 @@ pub fn check_run_kernel(
     if let Err(error) = result {
         panic!("{fixture}: {error}");
     }
+}
+
+/// Require a fixture kernel to fail in the specified way, using one workgroup and array pointers.
+pub fn check_rejected_kernel(
+    fixture: &str,
+    kernel: &str,
+    arrays: &[ArrayDef],
+    expected: impl FnOnce(&Result<AnalysisResult, AnalysisError>) -> bool,
+) {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/rdna4")
+        .join(format!("{fixture}.s"));
+    let source = std::fs::read_to_string(path).unwrap();
+    let parsed = parse_kernel(&source, kernel).unwrap();
+    let kernarg: Vec<u8> = arrays.iter().flat_map(|a| a.base.to_le_bytes()).collect();
+    let launch = WorkgroupLaunch {
+        kernarg_address: KERNARG_ADDRESS,
+        workgroup_size: (WORKITEMS, 1, 1),
+        workgroup_id: (0, 0, 0),
+        grid_size: (1, 1, 1),
+    };
+    let result = analyze(&parsed, &launch, &kernarg, arrays);
+    let passed = expected(&result);
+    report(&format!("{kernel} (rejected)"), passed);
+    assert!(passed, "{kernel}: unexpected outcome: {result:?}");
 }
 
 /// Written to stderr directly, past the test harness's output capture.
