@@ -125,12 +125,18 @@ pub enum DualHalf {
         src0: Vop3Src,
         src1: Vop3Src,
     },
+    /// `dst = src0 * src1 + dst`.
+    FmacF32 {
+        dst: Vgpr,
+        src0: Vop3Src,
+        src1: Vgpr,
+    },
 }
 
 impl DualHalf {
     pub fn dst(&self) -> Vgpr {
         match *self {
-            Self::Unary { dst, .. } | Self::Bin { dst, .. } => dst,
+            Self::Unary { dst, .. } | Self::Bin { dst, .. } | Self::FmacF32 { dst, .. } => dst,
         }
     }
 }

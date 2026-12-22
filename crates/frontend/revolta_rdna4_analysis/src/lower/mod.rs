@@ -140,12 +140,7 @@ fn lower_instruction(instruction: &Instruction) -> Result<LoweredInstr, &'static
             src2: bin_op_source(src2)
                 .ok_or("expected a VGPR, an SGPR or a constant third source")?,
         }),
-        ("v_fmac_f32_e32", [dst, src0, src1]) => Ok(FmacF32 {
-            dst: vgpr(dst).ok_or("expected one destination VGPR")?,
-            src0: bin_op_source(src0)
-                .ok_or("expected a VGPR, an SGPR or a 32-bit constant first source")?,
-            src1: vgpr(src1).ok_or("expected one VGPR second source")?,
-        }),
+        ("v_fmac_f32_e32", operands) => lower_fmac(operands),
         ("global_load_b32", [dst, vaddr, saddr, offset @ ..]) => Ok(GlobalLoad {
             dst: GlobalLoadDst::B32(vgpr(dst).ok_or("expected one destination VGPR")?),
             address: global_address(vaddr, saddr, offset)?,
@@ -181,7 +176,7 @@ fn lower_instruction(instruction: &Instruction) -> Result<LoweredInstr, &'static
         (
             "s_load_b32" | "s_load_b64" | "s_load_b128" | "s_load_b256" | "global_load_b32"
             | "global_load_b96" | "global_load_b128" | "global_store_b32" | "v_fma_f32"
-            | "v_fmac_f32_e32" | "s_wait_loadcnt" | "s_wait_kmcnt" | "s_clause" | "s_endpgm",
+            | "s_wait_loadcnt" | "s_wait_kmcnt" | "s_clause" | "s_endpgm",
             _,
         ) => Err("unsupported operand count"),
         _ => Err(UNKNOWN_OPCODE),
@@ -228,6 +223,7 @@ fn lower_dual_half(half: &Instruction) -> Result<DualHalf, &'static str> {
     let single = match half.opcode.as_str() {
         "v_dual_mov_b32" => lower_unary_op(ir::UnaryOp::Mov32, &half.operands)?,
         "v_dual_lshlrev_b32" => lower_bin_op(ir::BinOp::LShlRev32, &half.operands)?,
+        "v_dual_fmac_f32" => lower_fmac(&half.operands)?,
         _ => return Err(UNKNOWN_OPCODE),
     };
     match single {
@@ -243,8 +239,22 @@ fn lower_dual_half(half: &Instruction) -> Result<DualHalf, &'static str> {
             src0,
             src1,
         }),
+        LoweredInstr::FmacF32 { dst, src0, src1 } => Ok(DualHalf::FmacF32 { dst, src0, src1 }),
         _ => Err(UNKNOWN_OPCODE),
     }
+}
+
+/// `dst = src0 * src1 + dst`: only the first source can name an SGPR or a constant.
+fn lower_fmac(operands: &[Operand]) -> Result<LoweredInstr, &'static str> {
+    let [dst, src0, src1] = operands else {
+        return Err("unsupported operand count");
+    };
+    Ok(LoweredInstr::FmacF32 {
+        dst: vgpr(dst).ok_or("expected one destination VGPR")?,
+        src0: bin_op_source(src0)
+            .ok_or("expected a VGPR, an SGPR or a 32-bit constant first source")?,
+        src1: vgpr(src1).ok_or("expected one VGPR second source")?,
+    })
 }
 
 fn lower_unary_op(op: ir::UnaryOp, operands: &[Operand]) -> Result<LoweredInstr, &'static str> {
@@ -486,6 +496,18 @@ mod tests {
             },
         ];
         assert_eq!(kernel.instructions.as_slice()[1], Dual { halves });
+
+        // An accumulate half is the single v_fmac_f32.
+        let fmac = "v_dual_fmac_f32 v1, v2, v10 :: v_dual_lshlrev_b32 v0, 2, v0";
+        let Dual { halves } = lower(&dual(fmac)).unwrap().instructions.as_slice()[1] else {
+            panic!("expected a dual instruction");
+        };
+        let expected = DualHalf::FmacF32 {
+            dst: Vgpr(1),
+            src0: Vop3Src::Vgpr(Vgpr(2)),
+            src1: Vgpr(10),
+        };
+        assert_eq!(halves[0], expected);
 
         // The encoding takes one even and one odd destination.
         assert_eq!(

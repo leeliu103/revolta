@@ -8,7 +8,9 @@ use revolta_graph::{EventGraph, GraphBuilder, Provenance};
 use crate::ir::{InstrId, LoweredInstr, LoweredKernel};
 
 use super::EvalError;
-use super::arithm::{evaluate_bin_op, evaluate_dual_half, evaluate_ternary_op, evaluate_unary_op};
+use super::arithm::{
+    evaluate_bin_op, evaluate_dual_half, evaluate_fmac, evaluate_ternary_op, evaluate_unary_op,
+};
 use super::global::{ArrayDef, GlobalMemory};
 use super::launch::{WorkgroupLaunch, initialize_waves};
 use super::scalar::KernargBuffer;
@@ -189,10 +191,7 @@ impl<'a> Interpreter<'a> {
                 registers.write_vgpr(lane, *dst, result)
             }
             LoweredInstr::FmacF32 { dst, src0, src1 } => {
-                let a = registers.read_f32_src(&mut self.arena, lane, *src0)?;
-                let b = registers.read_f32(&mut self.arena, lane, *src1)?;
-                let c = registers.read_f32(&mut self.arena, lane, *dst)?;
-                let result = self.arena.fma(Type::Float(Width(32)), a, b, c);
+                let result = evaluate_fmac(&mut self.arena, registers, lane, *dst, *src0, *src1)?;
                 registers.write_vgpr(lane, *dst, result)
             }
             LoweredInstr::Dual { halves } => {
@@ -353,6 +352,20 @@ mod tests {
         // The shift read the 100 that the move replaced; the two moves swapped their registers.
         assert_eq!([value(10), value(11)], [Some(5), Some(400)]);
         assert_eq!([value(20), value(21)], [Some(0x222), Some(0x111)]);
+    }
+
+    #[test]
+    fn an_accumulate_half_reads_what_the_other_half_replaces() {
+        let lines = [
+            "v_mov_b32_e32 v10, 1.0",
+            "v_mov_b32_e32 v13, 0.5",
+            "v_dual_mov_b32 v13, 4.0 :: v_dual_fmac_f32 v10, 2.0, v13",
+        ];
+        let kernel = lower(&COPY.replace("v_lshlrev_b32_e32 v0, 2, v0", &lines.join("\n\t")));
+        let mut interp = interpreter(&kernel, &[]);
+
+        run(&mut interp, &kernel, &[1, 2, 3]).unwrap();
+        assert_eq!(vgpr(&interp, 0, 10).unwrap(), "fma(2, 0.5, 1)");
     }
 
     #[test]

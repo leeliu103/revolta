@@ -57,6 +57,21 @@ pub(super) fn evaluate_bin_op(
     })
 }
 
+/// `src0 * src1 + dst` in `lane`, each read as an f32.
+pub(super) fn evaluate_fmac(
+    arena: &mut ExprArena,
+    registers: &WaveRegisters,
+    lane: usize,
+    dst: Vgpr,
+    src0: Vop3Src,
+    src1: Vgpr,
+) -> Result<ExprId, EvalError> {
+    let a = registers.read_f32_src(arena, lane, src0)?;
+    let b = registers.read_f32(arena, lane, src1)?;
+    let c = registers.read_f32(arena, lane, dst)?;
+    Ok(arena.fma(F32, a, b, c))
+}
+
 /// `op src` in `lane`, the source read as a word.
 pub(super) fn evaluate_unary_op(
     arena: &mut ExprArena,
@@ -83,6 +98,9 @@ pub(super) fn evaluate_dual_half(
         DualHalf::Unary { op, src, .. } => evaluate_unary_op(arena, registers, lane, op, src)?,
         DualHalf::Bin { op, src0, src1, .. } => {
             evaluate_bin_op(arena, registers, lane, op, src0, src1)?
+        }
+        DualHalf::FmacF32 { dst, src0, src1 } => {
+            evaluate_fmac(arena, registers, lane, dst, src0, src1)?
         }
     };
     Ok((half.dst(), value))
