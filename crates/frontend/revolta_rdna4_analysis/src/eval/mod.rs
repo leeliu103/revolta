@@ -1,6 +1,7 @@
 //! Symbolic execution of RDNA 4 instructions.
 
 mod arithm;
+mod declarations;
 mod ds;
 mod global;
 mod interp;

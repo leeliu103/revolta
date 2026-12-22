@@ -6,19 +6,23 @@ use std::collections::BTreeMap;
 use revolta_expr::arithmetic::same_value;
 use revolta_expr::symbolic_full::ExprId;
 
-use crate::ir::{DsStoreData, LoweredInstr, Vgpr};
+use crate::ir::{DsStoreData, InstrId, LoweredInstr, Vgpr};
 
 use super::lds::{LdsLaneAccess, LdsRace};
-use super::wave::{LANES, WaveId};
+use super::wave::{DsInFlight, LANES, WaveId};
 use super::{EvalError, Interpreter};
 
 impl Interpreter<'_> {
-    /// Issue a DS instruction for the lanes of `wave`, in flight until a wait completes it.
+    /// Issue the DS instruction at `pc` for the lanes of `wave`, in flight until a wait completes
+    /// it. Its words enter the event graph before any lane runs, so an access the run rejects
+    /// still appears in the graph.
     pub(super) fn execute_ds(
         &mut self,
         wave: WaveId,
+        pc: InstrId,
         instruction: &LoweredInstr,
     ) -> Result<(), EvalError> {
+        let op = self.record_ds_issue(wave, pc, instruction)?;
         let dst = match *instruction {
             LoweredInstr::DsStore { addr, offset, data } => {
                 self.ds_store(wave, addr, offset, data)?;
@@ -26,7 +30,8 @@ impl Interpreter<'_> {
             }
             _ => return Err(EvalError::UnsupportedInstruction),
         };
-        self.waves[wave].ds_in_flight.push_back(dst);
+        let instruction = DsInFlight { op, dst };
+        self.waves[wave].ds_in_flight.push_back(instruction);
         Ok(())
     }
 
@@ -90,7 +95,7 @@ mod tests {
     use super::*;
     use crate::eval::WorkgroupLaunch;
     use crate::frontend::parse::parse_kernel;
-    use crate::ir::{InstrId, LoweredKernel};
+    use crate::ir::LoweredKernel;
     use crate::lower::lower_kernel;
 
     const COPY: &str = include_str!("../../../../revolta_pipeline/tests/rdna4/success/copy.s");
@@ -136,6 +141,33 @@ mod tests {
 
         let waited = run(&[store[0], store[1], "s_wait_dscnt 0x0"]).unwrap();
         assert!(waited.waves[WAVE].ds_in_flight.is_empty());
+    }
+
+    #[test]
+    fn records_a_store_and_the_wait_that_completes_it() {
+        let dump = |lines: &[&str]| {
+            let interp = run(lines).unwrap();
+            interp.finish(revolta_graph::Terminal::Completed).0.dump()
+        };
+        let store = ["v_mov_b32_e32 v1, 1.0", "ds_store_b32 v0, v1"];
+
+        // One write per lane, from work-item 32's word at 0x80 on.
+        let waited = dump(&[store[0], store[1], "s_wait_dscnt 0x0"]);
+        assert!(
+            waited
+                .contains("op a0 ds issuer=t1 pc3 issue=e0 complete=e33 tracking=[g0] effects=32")
+        );
+        assert!(waited.contains("e1 a0 pc3 write ordinary shared by t1 [0x80,+4)"));
+        assert!(waited.contains(r#"object o0 wait-groups t1 family="s_wait_dscnt""#));
+
+        // Without a wait the store stays incomplete, until the wave ends.
+        assert!(dump(&store).contains("complete=- tracking=[]"));
+        let ended = dump(&[store[0], store[1], "s_endpgm"]);
+        assert!(ended.contains("complete=e33 tracking=[g0]"));
+
+        // Every lane stores the same 0 at address 0: one write.
+        let uniform = dump(&["v_mov_b32_e32 v2, 0", "ds_store_b32 v2, v2"]);
+        assert!(uniform.contains("effects=1"));
     }
 
     #[test]

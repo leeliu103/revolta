@@ -11,6 +11,7 @@ use super::EvalError;
 use super::arithm::{
     evaluate_bin_op, evaluate_dual_half, evaluate_fmac, evaluate_ternary_op, evaluate_unary_op,
 };
+use super::declarations::declare_orders;
 use super::global::{ArrayDef, GlobalMemory};
 use super::launch::{WorkgroupLaunch, initialize_waves};
 use super::lds::Lds;
@@ -68,7 +69,8 @@ impl<'a> Interpreter<'a> {
             .ok_or_else(|| EvalError::Launch {
                 message: "expected .amdhsa_group_segment_fixed_size of at most 64 KiB".into(),
             })?;
-        let graph = GraphBuilder::new(provenance, waves.len() as u32);
+        let mut graph = GraphBuilder::new(provenance, waves.len() as u32);
+        declare_orders(&mut graph);
 
         Ok(Self {
             arena,
@@ -112,6 +114,9 @@ impl<'a> Interpreter<'a> {
 
         match instruction {
             LoweredInstr::EndPgm => {
+                // The AMD frontend completes a wave's DS instructions at `s_endpgm`, with a TODO
+                // to confirm it in the ISA; the same holds here.
+                self.wait_ds(wave, 0);
                 self.record_exit(wave, pc);
                 self.waves[wave].status = Status::Exited;
                 return Ok(());
@@ -120,7 +125,7 @@ impl<'a> Interpreter<'a> {
                 self.execute_scalar(wave, instruction)?;
             }
             LoweredInstr::DsStore { .. } | LoweredInstr::DsLoad { .. } => {
-                self.execute_ds(wave, instruction)?;
+                self.execute_ds(wave, pc, instruction)?;
             }
             // Every other instruction computes register values or accesses global memory.
             LoweredInstr::ScalarLoad { .. }
@@ -251,14 +256,18 @@ impl<'a> Interpreter<'a> {
         }
     }
 
-    /// `s_wait_dscnt outstanding`: every DS instruction but the last `outstanding` completes, in
-    /// issue order.
+    /// `s_wait_dscnt outstanding` at the wave's pc: every DS instruction but the last
+    /// `outstanding` completes, in issue order.
     pub(super) fn wait_ds(&mut self, wave: WaveId, outstanding: usize) {
         let state = &mut self.waves[wave];
+        let pc = state.pc;
         let completed = state.ds_in_flight.len().saturating_sub(outstanding);
-        for dst in state.ds_in_flight.drain(..completed) {
-            state.registers.finish_vector_load(&dst);
+        let mut ops = Vec::new();
+        for instruction in state.ds_in_flight.drain(..completed) {
+            state.registers.finish_vector_load(&instruction.dst);
+            ops.push(instruction.op);
         }
+        self.record_ds_wait(wave, pc, outstanding, &ops);
     }
 
     /// `s_wait_kmcnt outstanding`: every scalar load but the last `outstanding` completes, in
