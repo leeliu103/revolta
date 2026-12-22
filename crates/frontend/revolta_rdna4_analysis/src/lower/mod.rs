@@ -106,6 +106,7 @@ fn lower_instruction(instruction: &Instruction) -> Result<LoweredInstr, &'static
             offset,
         ),
         ("v_lshlrev_b32_e32", operands) => lower_bin_op(ir::BinOp::LShlRev32, operands),
+        ("v_add_f32_e32", operands) => lower_bin_op(ir::BinOp::AddF32, operands),
         ("global_load_b32", [dst, vaddr, saddr]) => Ok(GlobalLoad {
             dst: GlobalLoadDst::B32(vgpr(dst).ok_or("expected one destination VGPR")?),
             address: global_address(vaddr, saddr)?,

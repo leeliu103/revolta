@@ -168,6 +168,37 @@ impl WaveRegisters {
         }
     }
 
+    /// `lane`'s `reg` as an f32 operand: a concrete word is the float its bits encode, and a
+    /// symbolic value is a real, as floats are exact reals in Revolta.
+    pub fn read_f32(
+        &self,
+        arena: &mut ExprArena,
+        lane: usize,
+        reg: Vgpr,
+    ) -> Result<ExprId, EvalError> {
+        let value = self.read_vgpr(lane, reg)?;
+        as_f32(arena, value).ok_or(EvalError::InvalidFloatVgpr { lane, reg })
+    }
+
+    /// `lane`'s value of a VOP3 f32 source; a constant is the float its bits encode.
+    pub fn read_f32_src(
+        &self,
+        arena: &mut ExprArena,
+        lane: usize,
+        src: Vop3Src,
+    ) -> Result<ExprId, EvalError> {
+        match src {
+            Vop3Src::Vgpr(reg) => self.read_f32(arena, lane, reg),
+            Vop3Src::Sgpr(reg) => {
+                let value = self.read_sgpr(reg)?;
+                as_f32(arena, value).ok_or(EvalError::InvalidFloatSgpr(reg))
+            }
+            Vop3Src::Inline(bits) => {
+                f32_from_bits(arena, bits).ok_or(EvalError::InvalidFloatConstant(bits))
+            }
+        }
+    }
+
     /// `lane`'s value of a VOP3 source, as its 32 bits.
     pub fn read_src(
         &self,

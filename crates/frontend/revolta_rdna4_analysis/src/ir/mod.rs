@@ -74,12 +74,13 @@ pub struct GlobalAddress {
     pub saddr: [Sgpr; 2],
 }
 
-/// A VOP2 operation of two sources, which reads its operands as words. Shifts use the count's
-/// low five bits.
+/// A VOP2 operation of two sources: the 32-bit ops read their operands as words, the f32 ops
+/// as floats. Shifts use the count's low five bits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BinOp {
     /// `src1 << src0`.
     LShlRev32,
+    AddF32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

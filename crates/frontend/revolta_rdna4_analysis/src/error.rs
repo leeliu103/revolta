@@ -9,6 +9,9 @@ pub enum EvalError {
     UninitializedSgpr(Sgpr),
     UninitializedVgpr { lane: usize, reg: Vgpr },
     SymbolicWord { lane: usize },
+    InvalidFloatVgpr { lane: usize, reg: Vgpr },
+    InvalidFloatSgpr(Sgpr),
+    InvalidFloatConstant(u32),
     PendingSgpr(Sgpr),
     PendingVgpr { lane: usize, reg: Vgpr },
     InvalidAddressRegister(Sgpr),
@@ -36,6 +39,23 @@ impl fmt::Display for EvalError {
                     f,
                     "integer operand in lane {lane} must be a concrete 32-bit word"
                 )
+            }
+            Self::InvalidFloatVgpr { lane, reg } => {
+                write!(
+                    f,
+                    "f32 operand v{} in lane {lane} must not be a NaN or wider than 32 bits",
+                    reg.0
+                )
+            }
+            Self::InvalidFloatSgpr(reg) => {
+                write!(
+                    f,
+                    "scalar register s{} must hold an f32 other than a NaN",
+                    reg.0
+                )
+            }
+            Self::InvalidFloatConstant(bits) => {
+                write!(f, "f32 constant {bits:#x} must not be a NaN")
             }
             Self::PendingSgpr(reg) => write!(f, "scalar register s{} has a pending load", reg.0),
             Self::PendingVgpr { lane, reg } => {

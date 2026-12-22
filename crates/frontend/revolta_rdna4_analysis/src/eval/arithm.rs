@@ -7,9 +7,22 @@ use crate::ir::{BinOp, Vop3Src};
 use super::EvalError;
 use super::wave::{WaveRegisters, concrete_word};
 
+const F32: Type = Type::Float(Width(32));
 const B32: Type = Type::Bits(Width(32));
 
-/// `src0 op src1` in `lane`, each source read as a word.
+enum OperandType {
+    Word,
+    F32,
+}
+
+fn operand_type(op: BinOp) -> OperandType {
+    match op {
+        BinOp::LShlRev32 => OperandType::Word,
+        BinOp::AddF32 => OperandType::F32,
+    }
+}
+
+/// `src0 op src1` in `lane`, each source read as `op`'s operand type.
 pub(super) fn evaluate_bin_op(
     arena: &mut ExprArena,
     registers: &WaveRegisters,
@@ -18,13 +31,24 @@ pub(super) fn evaluate_bin_op(
     src0: Vop3Src,
     src1: Vop3Src,
 ) -> Result<ExprId, EvalError> {
-    let a = registers.read_src(arena, lane, src0)?;
-    let b = registers.read_src(arena, lane, src1)?;
+    let (a, b) = match operand_type(op) {
+        OperandType::Word => (
+            registers.read_src(arena, lane, src0)?,
+            registers.read_src(arena, lane, src1)?,
+        ),
+        OperandType::F32 => (
+            registers.read_f32_src(arena, lane, src0)?,
+            registers.read_f32_src(arena, lane, src1)?,
+        ),
+    };
 
     // Integer operations need concrete words: a symbolic value is a float, without known bits.
-    concrete_words(arena, lane, [a, b])?;
+    if matches!(operand_type(op), OperandType::Word) {
+        concrete_words(arena, lane, [a, b])?;
+    }
     Ok(match op {
         BinOp::LShlRev32 => shl32(arena, b, a),
+        BinOp::AddF32 => arena.add(F32, a, b),
     })
 }
 
@@ -87,6 +111,36 @@ mod tests {
         assert_eq!(shifted(5, 34), Some(20));
         assert_eq!(shifted(5, 32), Some(5));
         assert_eq!(shifted(0xffff_ffff, 4), Some(0xffff_fff0));
+    }
+
+    /// `a + b` in one lane, as printed.
+    fn sum(arena: &mut ExprArena, a: ExprId, b: ExprId) -> Result<String, EvalError> {
+        let mut registers = WaveRegisters::default();
+        registers.write_vgpr(3, Vgpr(1), a).unwrap();
+        registers.write_vgpr(3, Vgpr(2), b).unwrap();
+
+        let (a, b) = (Vop3Src::Vgpr(Vgpr(1)), Vop3Src::Vgpr(Vgpr(2)));
+        let result = evaluate_bin_op(arena, &registers, 3, BinOp::AddF32, a, b)?;
+        Ok(arena.display_expr(result))
+    }
+
+    #[test]
+    fn adds_floats_as_reals() {
+        let mut arena = ExprArena::new();
+        let name = arena.intern_string("a");
+        let [x, y] = [0, 1].map(|index| arena.input_element(name, index));
+        let [one, half, nan] = [0x3f80_0000, 0x3f00_0000, 0x7fc0_0000].map(|bits| arena.int(bits));
+
+        // A symbolic word is a real; a concrete word is the float its bits encode.
+        assert_eq!(sum(&mut arena, x, y).unwrap(), "(a[0] + a[1])");
+        assert_eq!(sum(&mut arena, x, half).unwrap(), "(a[0] + 0.5)");
+        assert_eq!(sum(&mut arena, one, half).unwrap(), "(1 + 0.5)");
+
+        let invalid = EvalError::InvalidFloatVgpr {
+            lane: 3,
+            reg: Vgpr(2),
+        };
+        assert_eq!(sum(&mut arena, x, nan), Err(invalid));
     }
 
     #[test]
