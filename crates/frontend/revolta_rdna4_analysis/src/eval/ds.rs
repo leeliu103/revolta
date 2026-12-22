@@ -1,12 +1,13 @@
 //! DS instructions as the LDS performs them for one wave: issued in order into the wave's
-//! `dscnt` queue, which `Interpreter::wait_ds` completes. Their data moves at issue.
+//! `dscnt` queue, which `Interpreter::wait_ds` completes. Their data moves at issue; a load's
+//! destinations stay pending until it completes.
 
 use std::collections::BTreeMap;
 
 use revolta_expr::arithmetic::same_value;
 use revolta_expr::symbolic_full::ExprId;
 
-use crate::ir::{DsStoreData, InstrId, LoweredInstr, Vgpr};
+use crate::ir::{DsLoadDst, DsStoreData, InstrId, LoweredInstr, Vgpr};
 
 use super::lds::{LdsLaneAccess, LdsRace};
 use super::wave::{DsInFlight, LANES, WaveId};
@@ -28,7 +29,11 @@ impl Interpreter<'_> {
                 self.ds_store(wave, addr, offset, data)?;
                 Vec::new()
             }
-            _ => return Err(EvalError::UnsupportedInstruction),
+            LoweredInstr::DsLoad { dst, addr, offset } => {
+                self.ds_load(wave, dst, addr, offset)?;
+                dst.regs().to_vec()
+            }
+            _ => unreachable!("only DS instructions are issued to the LDS"),
         };
         let instruction = DsInFlight { op, dst };
         self.waves[wave].ds_in_flight.push_back(instruction);
@@ -46,6 +51,25 @@ impl Interpreter<'_> {
         let registers = &self.waves[wave].registers;
         let base = registers.read_concrete_address_vgpr(&self.arena, lane, address_reg)?;
         Ok(u64::from(base) + u64::from(offset))
+    }
+
+    /// Load every lane's words, pending until `dscnt` establishes the load's completion.
+    fn ds_load(
+        &mut self,
+        wave: WaveId,
+        dst: DsLoadDst,
+        address_reg: Vgpr,
+        offset: u16,
+    ) -> Result<(), EvalError> {
+        let destination_regs = dst.regs();
+        let word_count = destination_regs.len() as u32;
+        for lane in 0..LANES {
+            let start_address = self.lds_address(wave, lane, address_reg, u32::from(offset))?;
+            let loaded_values = self.lds.read(start_address, word_count)?;
+            let registers = &mut self.waves[wave].registers;
+            registers.start_vector_load(lane, destination_regs, &loaded_values)?;
+        }
+        Ok(())
     }
 
     /// Store every lane's words, lane after lane. Two lanes storing one word in one instruction
@@ -168,6 +192,39 @@ mod tests {
         // Every lane stores the same 0 at address 0: one write.
         let uniform = dump(&["v_mov_b32_e32 v2, 0", "ds_store_b32 v2, v2"]);
         assert!(uniform.contains("effects=1"));
+    }
+
+    #[test]
+    fn a_load_reads_the_stored_word_and_is_pending_until_its_wait() {
+        let lines = [
+            "v_mov_b32_e32 v1, 7",
+            "ds_store_b32 v0, v1",
+            "ds_load_b32 v2, v0",
+            "s_wait_dscnt 0x1",
+        ];
+        let loaded = |interp: &Interpreter| {
+            let word = interp.waves[WAVE].registers.read_vgpr(0, Vgpr(2));
+            word.map(|word| interp.arena.as_int_const(word))
+        };
+
+        // The partial wait completes the store alone.
+        let pending = EvalError::PendingVgpr {
+            lane: 0,
+            reg: Vgpr(2),
+        };
+        assert_eq!(loaded(&run(&lines).unwrap()), Err(pending));
+
+        let waited = run(&[lines[0], lines[1], lines[2], "s_wait_dscnt 0x0"]).unwrap();
+        assert_eq!(loaded(&waited), Ok(Some(7)));
+        let dump = waited.finish(revolta_graph::Terminal::Completed).0.dump();
+        assert!(dump.contains("pc4 read ordinary shared by t1 [0x80,+4)"));
+
+        // No wave has written the word 256 bytes on.
+        let unwritten = EvalError::UninitializedLds { address: 384 };
+        assert_eq!(
+            run(&["ds_load_b32 v2, v0 offset:256"]).err(),
+            Some(unwritten)
+        );
     }
 
     #[test]

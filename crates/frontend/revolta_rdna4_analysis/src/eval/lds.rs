@@ -42,7 +42,7 @@ impl fmt::Display for LdsRace {
 
 /// The workgroup's `size` bytes of LDS as words keyed by byte address. Transfers preserve
 /// concrete words and symbolic expressions; only the consuming arithmetic interprets them.
-/// Writes take effect at issue.
+/// Writes take effect at issue, while the event graph checks their ordering.
 #[derive(Debug)]
 pub(super) struct Lds {
     size: u32,
@@ -84,6 +84,23 @@ impl Lds {
         Ok(addresses)
     }
 
+    pub(super) fn read(&self, address: u64, word_count: u32) -> Result<Vec<ExprId>, EvalError> {
+        let addresses = self.word_addresses(address, word_count)?;
+        let mut values = Vec::with_capacity(addresses.len());
+
+        for word_address in addresses {
+            let value =
+                self.words
+                    .get(&word_address)
+                    .copied()
+                    .ok_or(EvalError::UninitializedLds {
+                        address: word_address,
+                    })?;
+            values.push(value);
+        }
+        Ok(values)
+    }
+
     pub(super) fn write(&mut self, address: u64, values: &[ExprId]) -> Result<(), EvalError> {
         let addresses = self.word_addresses(address, values.len() as u32)?;
         for (word_address, &value) in addresses.into_iter().zip(values) {
@@ -99,18 +116,16 @@ mod tests {
     use revolta_expr::symbolic_full::ExprArena;
 
     #[test]
-    fn writes_aligned_words_inside_the_allocation() {
+    fn reads_and_writes_aligned_words_inside_the_allocation() {
         let mut arena = ExprArena::new();
         let mut lds = Lds::new(16);
         let values = [arena.int(7), arena.int(8)];
 
         lds.write(8, &values).unwrap();
-        let stored: Vec<_> = lds
-            .words
-            .iter()
-            .map(|(&address, &value)| (address, value))
-            .collect();
-        assert_eq!(stored, [(8, values[0]), (12, values[1])]);
+        assert_eq!(lds.read(8, 2).unwrap(), values);
+        assert_eq!(lds.read(12, 1).unwrap(), values[1..]);
+        let unwritten = EvalError::UninitializedLds { address: 4 };
+        assert_eq!(lds.read(4, 2), Err(unwritten));
 
         // The second word of a write at 12 lies past the 16 bytes; 2 is not a word's address.
         let outside = |address| Err(EvalError::LdsAccess { address, size: 16 });

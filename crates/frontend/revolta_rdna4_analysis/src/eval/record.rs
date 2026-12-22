@@ -124,7 +124,19 @@ impl Interpreter<'_> {
                     }
                 }
             }
-            _ => return Err(EvalError::UnsupportedInstruction),
+            LoweredInstr::DsLoad { dst, addr, offset } => {
+                for lane in 0..LANES {
+                    let start = self.lds_address(wave, lane, addr, u32::from(offset))?;
+                    let count = dst.regs().len() as u32;
+                    for address in self.lds.word_addresses(start, count)? {
+                        words.push(LdsWord {
+                            address,
+                            source: None,
+                        });
+                    }
+                }
+            }
+            _ => unreachable!("only DS instructions are issued to the LDS"),
         }
         Ok(words)
     }
