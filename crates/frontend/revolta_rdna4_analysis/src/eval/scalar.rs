@@ -12,6 +12,12 @@ pub(super) struct KernargBuffer<'a> {
 }
 
 impl KernargBuffer<'_> {
+    fn contains(&self, address: u64) -> bool {
+        address
+            .checked_sub(self.address)
+            .is_some_and(|offset| offset < self.bytes.len() as u64)
+    }
+
     fn load_dwords<const N: usize>(&self, address: u64) -> Result<[u32; N], EvalError> {
         // Require the entire read to lie inside the argument buffer.
         let bytes = address
@@ -42,8 +48,10 @@ impl Interpreter<'_> {
     ) -> Result<(), EvalError> {
         match instruction {
             LoweredInstr::ScalarLoad { dst, base, offset } => match *dst {
+                ScalarLoadDst::B32(reg) => self.scalar_load(wave, [reg], *base, *offset),
                 ScalarLoadDst::B64(regs) => self.scalar_load(wave, regs, *base, *offset),
                 ScalarLoadDst::B128(regs) => self.scalar_load(wave, regs, *base, *offset),
+                ScalarLoadDst::B256(regs) => self.scalar_load(wave, regs, *base, *offset),
             },
             LoweredInstr::WaitCnt { loadcnt, kmcnt } => {
                 // LLVM assumes scalar loads return out of order, so only kmcnt 0 says which are
@@ -66,7 +74,7 @@ impl Interpreter<'_> {
         }
     }
 
-    /// Load `N` words of kernel arguments into `dst`, pending until a wait.
+    /// Load `N` words from kernel arguments or global inputs into `dst`, pending until a wait.
     fn scalar_load<const N: usize>(
         &mut self,
         wave: WaveId,
@@ -89,10 +97,21 @@ impl Interpreter<'_> {
             .checked_add(4 * N as u64 - 1)
             .ok_or(EvalError::AddressOverflow)?;
 
-        let values = self
-            .kernarg
-            .load_dwords::<N>(address)?
-            .map(|word| self.arena.int(i64::from(word)));
+        // Argument words are concrete; global inputs keep their symbolic array identities.
+        let values = if self.kernarg.contains(address) {
+            self.kernarg
+                .load_dwords::<N>(address)?
+                .map(|word| self.arena.int(i64::from(word)))
+        } else {
+            let first = self.global.load_dword(address, &mut self.arena)?;
+            let mut values = [first; N];
+            for (i, value) in values.iter_mut().enumerate().skip(1) {
+                *value = self
+                    .global
+                    .load_dword(address + 4 * i as u64, &mut self.arena)?;
+            }
+            values
+        };
         registers.start_scalar_load(dst, values)?;
 
         self.waves[wave].km_in_flight.push_back(dst.to_vec());

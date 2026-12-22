@@ -228,7 +228,7 @@ mod tests {
     use super::*;
     use crate::eval::{ArrayKind, OutputType};
     use crate::frontend::parse::parse_kernel;
-    use crate::ir::{Sgpr, Vgpr};
+    use crate::ir::{ScalarLoadDst, Sgpr, Vgpr};
     use crate::lower::lower_kernel;
 
     const COPY: &str = include_str!("../../../../revolta_pipeline/tests/rdna4/success/copy.s");
@@ -330,6 +330,44 @@ mod tests {
         // The shift read the 100 that the move replaced; the two moves swapped their registers.
         assert_eq!([value(10), value(11)], [Some(5), Some(400)]);
         assert_eq!([value(20), value(21)], [Some(0x222), Some(0x111)]);
+    }
+
+    #[test]
+    fn a_scalar_load_reads_the_elements_of_an_input_array() {
+        let kernel = lower(COPY);
+        let mut interp = interpreter(&kernel, &arrays(64));
+        let pointer = [Sgpr(0), Sgpr(1)];
+        let regs = [8, 9, 10, 11, 12, 13, 14, 15].map(Sgpr);
+        let wide = LoweredInstr::ScalarLoad {
+            dst: ScalarLoadDst::B256(regs),
+            base: pointer,
+            offset: 16,
+        };
+        let wait = LoweredInstr::WaitCnt {
+            loadcnt: None,
+            kmcnt: Some(0),
+        };
+
+        // After the kernel's own load and wait, s[0:1] points at `in`.
+        run(&mut interp, &kernel, &[0, 2]).unwrap();
+        interp.execute_scalar(WAVE, &wide).unwrap();
+        interp.execute_scalar(WAVE, &wait).unwrap();
+        let element = |reg| {
+            let value = interp.waves[WAVE].registers.read_sgpr(reg).unwrap();
+            interp.arena.display_expr(value)
+        };
+        assert_eq!([element(Sgpr(8)), element(Sgpr(15))], ["in[4]", "in[11]"]);
+
+        // `out` holds no input element.
+        let from_output = LoweredInstr::ScalarLoad {
+            dst: ScalarLoadDst::B32(Sgpr(8)),
+            base: [Sgpr(2), Sgpr(3)],
+            offset: 0,
+        };
+        assert_eq!(
+            interp.execute_scalar(WAVE, &from_output),
+            Err(EvalError::GlobalRead { address: 0x3000 })
+        );
     }
 
     #[test]

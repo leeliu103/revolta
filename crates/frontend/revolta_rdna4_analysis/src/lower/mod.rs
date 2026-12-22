@@ -95,6 +95,13 @@ fn lower_instruction(instruction: &Instruction) -> Result<LoweredInstr, &'static
     }
 
     match (instruction.opcode.as_str(), instruction.operands.as_slice()) {
+        ("s_load_b32", [dst, base, offset]) => lower_scalar_load(
+            sgpr(dst)
+                .map(ScalarLoadDst::B32)
+                .ok_or("expected one destination SGPR")?,
+            base,
+            offset,
+        ),
         ("s_load_b64", [dst, base, offset]) => lower_scalar_load(
             sgprs(dst)
                 .map(ScalarLoadDst::B64)
@@ -106,6 +113,13 @@ fn lower_instruction(instruction: &Instruction) -> Result<LoweredInstr, &'static
             sgprs(dst)
                 .map(ScalarLoadDst::B128)
                 .ok_or("expected an aligned four-SGPR destination")?,
+            base,
+            offset,
+        ),
+        ("s_load_b256", [dst, base, offset]) => lower_scalar_load(
+            sgprs(dst)
+                .map(ScalarLoadDst::B256)
+                .ok_or("expected an aligned eight-SGPR destination")?,
             base,
             offset,
         ),
@@ -145,8 +159,9 @@ fn lower_instruction(instruction: &Instruction) -> Result<LoweredInstr, &'static
         ("s_delay_alu", []) => Ok(DelayAlu),
         ("s_endpgm", []) => Ok(EndPgm),
         (
-            "s_load_b64" | "s_load_b128" | "global_load_b32" | "global_load_b96"
-            | "global_store_b32" | "s_wait_loadcnt" | "s_wait_kmcnt" | "s_clause" | "s_endpgm",
+            "s_load_b32" | "s_load_b64" | "s_load_b128" | "s_load_b256" | "global_load_b32"
+            | "global_load_b96" | "global_store_b32" | "s_wait_loadcnt" | "s_wait_kmcnt"
+            | "s_clause" | "s_endpgm",
             _,
         ) => Err("unsupported operand count"),
         _ => Err(UNKNOWN_OPCODE),
