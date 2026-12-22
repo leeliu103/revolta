@@ -153,6 +153,10 @@ fn lower_instruction(instruction: &Instruction) -> Result<LoweredInstr, &'static
             dst: GlobalLoadDst::B96(vgprs(dst).ok_or("expected a three-VGPR destination")?),
             address: global_address(vaddr, saddr, offset)?,
         }),
+        ("global_load_b128", [dst, vaddr, saddr, offset @ ..]) => Ok(GlobalLoad {
+            dst: GlobalLoadDst::B128(vgprs(dst).ok_or("expected a four-VGPR destination")?),
+            address: global_address(vaddr, saddr, offset)?,
+        }),
         ("global_store_b32", [vaddr, src, saddr, offset @ ..]) => Ok(GlobalStore {
             src: GlobalStoreSrc::B32(vgpr(src).ok_or("expected one source VGPR")?),
             address: global_address(vaddr, saddr, offset)?,
@@ -175,8 +179,8 @@ fn lower_instruction(instruction: &Instruction) -> Result<LoweredInstr, &'static
         ("s_endpgm", []) => Ok(EndPgm),
         (
             "s_load_b32" | "s_load_b64" | "s_load_b128" | "s_load_b256" | "global_load_b32"
-            | "global_load_b96" | "global_store_b32" | "v_fma_f32" | "v_fmac_f32_e32"
-            | "s_wait_loadcnt" | "s_wait_kmcnt" | "s_clause" | "s_endpgm",
+            | "global_load_b96" | "global_load_b128" | "global_store_b32" | "v_fma_f32"
+            | "v_fmac_f32_e32" | "s_wait_loadcnt" | "s_wait_kmcnt" | "s_clause" | "s_endpgm",
             _,
         ) => Err("unsupported operand count"),
         _ => Err(UNKNOWN_OPCODE),

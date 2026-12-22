@@ -420,13 +420,20 @@ mod tests {
     #[test]
     fn a_wide_load_reads_consecutive_elements() {
         let load = "global_load_b32 v1, v0, s[0:1]";
-        let wide = COPY.replace(load, "global_load_b96 v[7:9], v0, s[0:1] offset:8");
-        let kernel = lower(&wide);
-        let mut interp = interpreter(&kernel, &arrays(70));
+        let loaded = |wide: &str, regs: &[u8]| {
+            let kernel = lower(&COPY.replace(load, wide));
+            let mut interp = interpreter(&kernel, &arrays(70));
+            run(&mut interp, &kernel, &[0, 1, 2, 3, 4]).unwrap();
+            regs.iter()
+                .map(|&reg| vgpr(&interp, 31, reg).unwrap())
+                .collect::<Vec<_>>()
+        };
 
-        run(&mut interp, &kernel, &[0, 1, 2, 3, 4]).unwrap();
-        let loaded = [7, 8, 9].map(|reg| vgpr(&interp, 31, reg).unwrap());
-        assert_eq!(loaded, ["in[65]", "in[66]", "in[67]"]);
+        let three = loaded("global_load_b96 v[7:9], v0, s[0:1] offset:8", &[7, 8, 9]);
+        assert_eq!(three, ["in[65]", "in[66]", "in[67]"]);
+
+        let four = loaded("global_load_b128 v[1:4], v0, s[0:1]", &[1, 2, 3, 4]);
+        assert_eq!(four, ["in[63]", "in[64]", "in[65]", "in[66]"]);
     }
 
     #[test]
