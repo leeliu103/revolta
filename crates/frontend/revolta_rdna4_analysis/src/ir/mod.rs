@@ -32,9 +32,10 @@ pub enum Vop3Src {
     Inline(u32),
 }
 
-/// The SGPRs a scalar load writes, one per 32 bits: an aligned tuple of four.
+/// The SGPRs a scalar load writes, one per 32 bits: an aligned pair or tuple of four.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScalarLoadDst {
+    B64([Sgpr; 2]),
     B128([Sgpr; 4]),
 }
 

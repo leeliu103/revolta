@@ -91,6 +91,13 @@ const UNKNOWN_OPCODE: &str = "unsupported instruction";
 fn lower_instruction(instruction: &Instruction) -> Result<LoweredInstr, &'static str> {
     use LoweredInstr::*;
     match (instruction.opcode.as_str(), instruction.operands.as_slice()) {
+        ("s_load_b64", [dst, base, offset]) => lower_scalar_load(
+            sgprs(dst)
+                .map(ScalarLoadDst::B64)
+                .ok_or("expected an aligned SGPR destination pair")?,
+            base,
+            offset,
+        ),
         ("s_load_b128", [dst, base, offset]) => lower_scalar_load(
             sgprs(dst)
                 .map(ScalarLoadDst::B128)
@@ -118,8 +125,8 @@ fn lower_instruction(instruction: &Instruction) -> Result<LoweredInstr, &'static
         }),
         ("s_endpgm", []) => Ok(EndPgm),
         (
-            "s_load_b128" | "global_load_b32" | "global_store_b32" | "s_wait_loadcnt"
-            | "s_wait_kmcnt" | "s_endpgm",
+            "s_load_b64" | "s_load_b128" | "global_load_b32" | "global_store_b32"
+            | "s_wait_loadcnt" | "s_wait_kmcnt" | "s_endpgm",
             _,
         ) => Err("unsupported operand count"),
         _ => Err(UNKNOWN_OPCODE),
