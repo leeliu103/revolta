@@ -17,3 +17,15 @@ fn the_copy_kernel_writes_its_expected_outputs() {
         ],
     );
 }
+
+#[test]
+fn the_add_kernel_writes_its_expected_outputs() {
+    common::rdna4::check_run(
+        "success/add",
+        &[
+            array("a", 0x10000, ArrayKind::Input),
+            array("b", 0x20000, ArrayKind::Input),
+            array("out", 0x30000, ArrayKind::Output),
+        ],
+    );
+}
