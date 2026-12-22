@@ -130,6 +130,7 @@ fn lower_instruction(instruction: &Instruction) -> Result<LoweredInstr, &'static
             immediate(length, 63).ok_or("expected a clause length from 0 to 63")?;
             Ok(Clause)
         }
+        ("s_delay_alu", []) => Ok(DelayAlu),
         ("s_endpgm", []) => Ok(EndPgm),
         (
             "s_load_b64" | "s_load_b128" | "global_load_b32" | "global_store_b32"

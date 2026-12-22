@@ -92,6 +92,9 @@ pub fn parse_kernel(source: &str, name: &str) -> Result<Kernel, String> {
             return Err(format!("unsupported statement {line:?}"));
         }
 
+        // A delay hint changes no modeled state, so its operand is not read.
+        let rest = if opcode == "s_delay_alu" { "" } else { rest };
+
         if rest.contains(',') && rest.split(',').any(|piece| piece.trim().is_empty()) {
             return Err(format!("empty operand in {line:?}"));
         }

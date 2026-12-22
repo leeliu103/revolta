@@ -102,7 +102,7 @@ impl<'a> Interpreter<'a> {
                 self.waves[wave].status = Status::Exited;
                 return Ok(());
             }
-            LoweredInstr::WaitCnt { .. } | LoweredInstr::Clause => {
+            LoweredInstr::WaitCnt { .. } | LoweredInstr::Clause | LoweredInstr::DelayAlu => {
                 self.execute_scalar(wave, instruction)?;
             }
             // Every other instruction computes register values or accesses global memory.
@@ -133,9 +133,10 @@ impl<'a> Interpreter<'a> {
                 }
                 Ok(())
             }
-            LoweredInstr::WaitCnt { .. } | LoweredInstr::Clause | LoweredInstr::EndPgm => {
-                Err(EvalError::UnsupportedInstruction)
-            }
+            LoweredInstr::WaitCnt { .. }
+            | LoweredInstr::Clause
+            | LoweredInstr::DelayAlu
+            | LoweredInstr::EndPgm => Err(EvalError::UnsupportedInstruction),
         }
     }
 
@@ -287,11 +288,16 @@ mod tests {
     }
 
     #[test]
-    fn a_clause_changes_no_output() {
+    fn a_hint_changes_no_output() {
         let load = "global_load_b32 v1, v0, s[0:1]";
-        let with_clause = COPY.replace(load, "s_clause 0x0\n\tglobal_load_b32 v1, v0, s[0:1]");
+        let hinted = |hint: &str| COPY.replace(load, &format!("{hint}\n\t{load}"));
+        let delay = "s_delay_alu instid0(VALU_DEP_1) | instskip(NEXT) | instid1(VALU_DEP_1)";
 
-        assert_eq!(run_kernel(&with_clause, 64), run_kernel(COPY, 64));
+        assert_eq!(
+            run_kernel(&hinted("s_clause 0x0"), 64),
+            run_kernel(COPY, 64)
+        );
+        assert_eq!(run_kernel(&hinted(delay), 64), run_kernel(COPY, 64));
     }
 
     #[test]

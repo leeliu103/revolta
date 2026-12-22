@@ -114,6 +114,9 @@ pub enum LoweredInstr {
     /// `s_clause` groups the memory instructions behind it for the hardware; the grouping
     /// changes no modeled state.
     Clause,
+    /// `s_delay_alu` tells the hardware of a dependency between ALU instructions; the hint
+    /// changes no modeled state.
+    DelayAlu,
     EndPgm,
 }
 
@@ -127,6 +130,7 @@ impl LoweredInstr {
             Self::GlobalStore { .. } => "global_store",
             Self::WaitCnt { .. } => "s_wait",
             Self::Clause => "s_clause",
+            Self::DelayAlu => "s_delay_alu",
             Self::EndPgm => "s_endpgm",
         }
     }
