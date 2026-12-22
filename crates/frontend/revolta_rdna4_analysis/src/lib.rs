@@ -10,7 +10,10 @@ mod launch;
 mod lower;
 
 pub use analysis::{AnalysisError, AnalysisResult, Rdna4AnalysisConfig, analyze};
-pub use eval::{ArrayDef, ArrayKind, EvalError, OutputType, Terminal, WaveId, WorkgroupLaunch};
+pub use eval::{
+    ArrayDef, ArrayKind, EvalError, LdsLaneAccess, LdsRace, OutputType, Terminal, WaveId,
+    WorkgroupLaunch,
+};
 pub use ir::{
     BinOp, DsLoadDst, DsStoreData, DualHalf, GlobalAddress, GlobalLoadDst, GlobalStoreSrc, InstrId,
     LoweredInstr, LoweredKernel, ScalarLoadDst, Sgpr, TernaryOp, UnaryOp, Vgpr, Vop3Src,

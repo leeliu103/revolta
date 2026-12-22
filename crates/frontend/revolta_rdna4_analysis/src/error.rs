@@ -2,6 +2,7 @@
 
 use std::fmt;
 
+use crate::eval::LdsRace;
 use crate::ir::{Sgpr, Vgpr};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -12,6 +13,8 @@ pub enum EvalError {
     InvalidFloatVgpr { lane: usize, reg: Vgpr },
     InvalidFloatSgpr(Sgpr),
     InvalidFloatConstant(u32),
+    LdsAccess { address: u64, size: u32 },
+    LdsRace(LdsRace),
     PendingSgpr(Sgpr),
     PendingVgpr { lane: usize, reg: Vgpr },
     InvalidAddressRegister(Sgpr),
@@ -58,6 +61,13 @@ impl fmt::Display for EvalError {
             Self::InvalidFloatConstant(bits) => {
                 write!(f, "f32 constant {bits:#x} must not be a NaN")
             }
+            Self::LdsAccess { address, size } => {
+                write!(
+                    f,
+                    "LDS access at {address:#x} is misaligned or outside the {size}-byte allocation"
+                )
+            }
+            Self::LdsRace(race) => write!(f, "{race}"),
             Self::PendingSgpr(reg) => write!(f, "scalar register s{} has a pending load", reg.0),
             Self::PendingVgpr { lane, reg } => {
                 write!(

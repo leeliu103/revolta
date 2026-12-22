@@ -41,6 +41,9 @@ pub(crate) struct WaveState {
     /// The destinations of each vector load `loadcnt` counts that no wait has completed, oldest
     /// first.
     pub load_in_flight: VecDeque<Vec<Vgpr>>,
+    /// The destinations of each DS instruction `dscnt` counts that no wait has completed, oldest
+    /// first; a store has none.
+    pub ds_in_flight: VecDeque<Vec<Vgpr>>,
 }
 
 impl WaveState {
@@ -52,6 +55,7 @@ impl WaveState {
             status: Status::Ready,
             km_in_flight: VecDeque::new(),
             load_in_flight: VecDeque::new(),
+            ds_in_flight: VecDeque::new(),
         }
     }
 }

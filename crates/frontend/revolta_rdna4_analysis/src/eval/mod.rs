@@ -1,9 +1,11 @@
 //! Symbolic execution of RDNA 4 instructions.
 
 mod arithm;
+mod ds;
 mod global;
 mod interp;
 mod launch;
+mod lds;
 mod record;
 mod scalar;
 mod wave;
@@ -13,4 +15,5 @@ pub use global::{ArrayDef, ArrayKind, OutputType};
 pub(crate) use interp::Interpreter;
 pub use interp::Terminal;
 pub use launch::WorkgroupLaunch;
+pub use lds::{LdsLaneAccess, LdsRace};
 pub use wave::WaveId;

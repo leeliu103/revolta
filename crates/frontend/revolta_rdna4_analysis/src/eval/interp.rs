@@ -13,6 +13,7 @@ use super::arithm::{
 };
 use super::global::{ArrayDef, GlobalMemory};
 use super::launch::{WorkgroupLaunch, initialize_waves};
+use super::lds::Lds;
 use super::scalar::KernargBuffer;
 use super::wave::{LANES, Status, WaveId, WaveState};
 
@@ -22,6 +23,7 @@ pub(crate) struct Interpreter<'a> {
     pub(super) arena: ExprArena,
     pub(super) kernarg: KernargBuffer<'a>,
     pub(super) global: GlobalMemory,
+    pub(super) lds: Lds,
     pub(super) waves: IdVec<WaveId, WaveState>,
     pub(super) graph: GraphBuilder,
 }
@@ -57,12 +59,22 @@ impl<'a> Interpreter<'a> {
             bytes: kernarg,
         };
         let global = GlobalMemory::new(arrays, &kernarg, &mut arena)?;
+        let lds_size = kernel
+            .descriptor
+            .get("group_segment_fixed_size")
+            .and_then(|&size| u32::try_from(size).ok())
+            // RDNA 4 gives a workgroup up to 64 KiB of LDS.
+            .filter(|&size| size <= 64 * 1024)
+            .ok_or_else(|| EvalError::Launch {
+                message: "expected .amdhsa_group_segment_fixed_size of at most 64 KiB".into(),
+            })?;
         let graph = GraphBuilder::new(provenance, waves.len() as u32);
 
         Ok(Self {
             arena,
             kernarg,
             global,
+            lds: Lds::new(lds_size),
             waves,
             graph,
         })
@@ -108,7 +120,7 @@ impl<'a> Interpreter<'a> {
                 self.execute_scalar(wave, instruction)?;
             }
             LoweredInstr::DsStore { .. } | LoweredInstr::DsLoad { .. } => {
-                return Err(EvalError::UnsupportedInstruction);
+                self.execute_ds(wave, instruction)?;
             }
             // Every other instruction computes register values or accesses global memory.
             LoweredInstr::ScalarLoad { .. }
@@ -235,6 +247,16 @@ impl<'a> Interpreter<'a> {
         let state = &mut self.waves[wave];
         let completed = state.load_in_flight.len().saturating_sub(outstanding);
         for dst in state.load_in_flight.drain(..completed) {
+            state.registers.finish_vector_load(&dst);
+        }
+    }
+
+    /// `s_wait_dscnt outstanding`: every DS instruction but the last `outstanding` completes, in
+    /// issue order.
+    pub(super) fn wait_ds(&mut self, wave: WaveId, outstanding: usize) {
+        let state = &mut self.waves[wave];
+        let completed = state.ds_in_flight.len().saturating_sub(outstanding);
+        for dst in state.ds_in_flight.drain(..completed) {
             state.registers.finish_vector_load(&dst);
         }
     }
