@@ -29,3 +29,14 @@ fn the_add_kernel_writes_its_expected_outputs() {
         ],
     );
 }
+
+#[test]
+fn the_relu_kernel_writes_its_expected_outputs() {
+    common::rdna4::check_run(
+        "success/relu",
+        &[
+            array("a", 0x10000, ArrayKind::Input),
+            array("out", 0x20000, ArrayKind::Output),
+        ],
+    );
+}
