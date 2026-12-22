@@ -88,6 +88,7 @@ pub struct GlobalAddress {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BinOp {
     And32,
+    Or32,
     /// `src1 << src0`.
     LShlRev32,
     /// The logical `src1 >> src0`.
