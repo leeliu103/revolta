@@ -110,6 +110,7 @@ fn lower_instruction(instruction: &Instruction) -> Result<LoweredInstr, &'static
         ("v_lshrrev_b32_e32", operands) => lower_bin_op(ir::BinOp::LShrRev32, operands),
         ("v_add_f32_e32", operands) => lower_bin_op(ir::BinOp::AddF32, operands),
         ("v_max_num_f32_e32", operands) => lower_bin_op(ir::BinOp::MaxF32, operands),
+        ("v_mov_b32_e32", operands) => lower_unary_op(ir::UnaryOp::Mov32, operands),
         ("v_add_lshl_u32", operands) => lower_ternary_op(ir::TernaryOp::AddLShl32, operands),
         ("global_load_b32", [dst, vaddr, saddr]) => Ok(GlobalLoad {
             dst: GlobalLoadDst::B32(vgpr(dst).ok_or("expected one destination VGPR")?),
@@ -167,6 +168,17 @@ fn lower_bin_op(op: ir::BinOp, operands: &[Operand]) -> Result<LoweredInstr, &'s
         dst: vgpr(dst).ok_or("expected one destination VGPR")?,
         src0: bin_op_source(src0).ok_or("expected a VGPR, an SGPR or a constant first source")?,
         src1: bin_op_source(src1).ok_or("expected a VGPR, an SGPR or a constant second source")?,
+    })
+}
+
+fn lower_unary_op(op: ir::UnaryOp, operands: &[Operand]) -> Result<LoweredInstr, &'static str> {
+    let [dst, src] = operands else {
+        return Err("unsupported operand count");
+    };
+    Ok(LoweredInstr::UnaryOp {
+        op,
+        dst: vgpr(dst).ok_or("expected one destination VGPR")?,
+        src: bin_op_source(src).ok_or("expected a VGPR, an SGPR or a 32-bit constant source")?,
     })
 }
 

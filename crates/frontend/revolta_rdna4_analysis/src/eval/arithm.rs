@@ -2,7 +2,7 @@
 
 use revolta_expr::symbolic_full::{self, ExprArena, ExprId, Type, Width};
 
-use crate::ir::{BinOp, TernaryOp, Vop3Src};
+use crate::ir::{BinOp, TernaryOp, UnaryOp, Vop3Src};
 
 use super::EvalError;
 use super::wave::{WaveRegisters, concrete_word};
@@ -53,6 +53,21 @@ pub(super) fn evaluate_bin_op(
         BinOp::LShrRev32 => lshr32(arena, b, a),
         BinOp::AddF32 => arena.add(F32, a, b),
         BinOp::MaxF32 => arena.max(F32, a, b),
+    })
+}
+
+/// `op src` in `lane`, the source read as a word.
+pub(super) fn evaluate_unary_op(
+    arena: &mut ExprArena,
+    registers: &WaveRegisters,
+    lane: usize,
+    op: UnaryOp,
+    src: Vop3Src,
+) -> Result<ExprId, EvalError> {
+    let a = registers.read_src(arena, lane, src)?;
+
+    Ok(match op {
+        UnaryOp::Mov32 => a,
     })
 }
 
@@ -215,6 +230,22 @@ mod tests {
         assert_eq!(shifted(0x8000_0010, 34), Some(0x2000_0004));
         assert_eq!(shifted(0x8000_0010, 32), Some(0x8000_0010));
         assert_eq!(shifted(0x8000_0000, 31), Some(1));
+    }
+
+    #[test]
+    fn moves_a_word_whatever_it_holds() {
+        let mut arena = ExprArena::new();
+        let name = arena.intern_string("a");
+        let element = arena.input_element(name, 4);
+        let mut registers = WaveRegisters::default();
+        registers.write_vgpr(3, Vgpr(1), element).unwrap();
+
+        let mut moved = |src| {
+            let result = evaluate_unary_op(&mut arena, &registers, 3, UnaryOp::Mov32, src);
+            arena.display_expr(result.unwrap())
+        };
+        assert_eq!(moved(Vop3Src::Vgpr(Vgpr(1))), "a[4]");
+        assert_eq!(moved(Vop3Src::Inline(7)), "7");
     }
 
     #[test]
