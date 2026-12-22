@@ -18,7 +18,7 @@ enum OperandType {
 fn operand_type(op: BinOp) -> OperandType {
     match op {
         BinOp::LShlRev32 => OperandType::Word,
-        BinOp::AddF32 => OperandType::F32,
+        BinOp::AddF32 | BinOp::MaxF32 => OperandType::F32,
     }
 }
 
@@ -49,6 +49,7 @@ pub(super) fn evaluate_bin_op(
     Ok(match op {
         BinOp::LShlRev32 => shl32(arena, b, a),
         BinOp::AddF32 => arena.add(F32, a, b),
+        BinOp::MaxF32 => arena.max(F32, a, b),
     })
 }
 
@@ -113,15 +114,35 @@ mod tests {
         assert_eq!(shifted(0xffff_ffff, 4), Some(0xffff_fff0));
     }
 
-    /// `a + b` in one lane, as printed.
-    fn sum(arena: &mut ExprArena, a: ExprId, b: ExprId) -> Result<String, EvalError> {
+    /// `a op b` in one lane, as printed.
+    fn float_op(
+        arena: &mut ExprArena,
+        op: BinOp,
+        a: ExprId,
+        b: ExprId,
+    ) -> Result<String, EvalError> {
         let mut registers = WaveRegisters::default();
         registers.write_vgpr(3, Vgpr(1), a).unwrap();
         registers.write_vgpr(3, Vgpr(2), b).unwrap();
 
         let (a, b) = (Vop3Src::Vgpr(Vgpr(1)), Vop3Src::Vgpr(Vgpr(2)));
-        let result = evaluate_bin_op(arena, &registers, 3, BinOp::AddF32, a, b)?;
+        let result = evaluate_bin_op(arena, &registers, 3, op, a, b)?;
         Ok(arena.display_expr(result))
+    }
+
+    fn sum(arena: &mut ExprArena, a: ExprId, b: ExprId) -> Result<String, EvalError> {
+        float_op(arena, BinOp::AddF32, a, b)
+    }
+
+    #[test]
+    fn takes_the_maximum_of_floats() {
+        let mut arena = ExprArena::new();
+        let name = arena.intern_string("a");
+        let x = arena.input_element(name, 0);
+        let zero = arena.int(0);
+
+        let max = float_op(&mut arena, BinOp::MaxF32, zero, x).unwrap();
+        assert_eq!(max, "max(0, a[0])");
     }
 
     #[test]

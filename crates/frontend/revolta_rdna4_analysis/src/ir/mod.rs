@@ -81,6 +81,7 @@ pub enum BinOp {
     /// `src1 << src0`.
     LShlRev32,
     AddF32,
+    MaxF32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
