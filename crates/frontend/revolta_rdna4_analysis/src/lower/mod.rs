@@ -6,8 +6,8 @@ use id_collections::IdVec;
 
 use crate::frontend::ast::{Instruction, Kernel, Operand, RegFile};
 use crate::ir::{
-    self, DualHalf, GlobalAddress, GlobalLoadDst, GlobalStoreSrc, LoweredInstr, LoweredKernel,
-    ScalarLoadDst, Sgpr, Vgpr, Vop3Src,
+    self, DsLoadDst, DsStoreData, DualHalf, GlobalAddress, GlobalLoadDst, GlobalStoreSrc,
+    LoweredInstr, LoweredKernel, ScalarLoadDst, Sgpr, Vgpr, Vop3Src,
 };
 
 #[derive(Debug, PartialEq, Eq)]
@@ -158,15 +158,33 @@ fn lower_instruction(instruction: &Instruction) -> Result<LoweredInstr, &'static
             src: GlobalStoreSrc::B32(vgpr(src).ok_or("expected one source VGPR")?),
             address: global_address(vaddr, saddr, offset)?,
         }),
-        // RDNA 4's S_WAIT_LOADCNT reads SIMM16[5:0] and S_WAIT_KMCNT reads SIMM16[4:0].
+        ("ds_store_b32", [addr, data, offset @ ..]) => Ok(DsStore {
+            addr: vgpr(addr).ok_or("expected one address VGPR")?,
+            offset: lds_offset(offset)?,
+            data: DsStoreData::B32(vgpr(data).ok_or("expected one data VGPR")?),
+        }),
+        ("ds_load_b32", [dst, addr, offset @ ..]) => Ok(DsLoad {
+            dst: DsLoadDst::B32(vgpr(dst).ok_or("expected one destination VGPR")?),
+            addr: vgpr(addr).ok_or("expected one address VGPR")?,
+            offset: lds_offset(offset)?,
+        }),
+        // RDNA 4's S_WAIT_LOADCNT and S_WAIT_DSCNT read SIMM16[5:0], S_WAIT_KMCNT SIMM16[4:0].
         ("s_wait_loadcnt", [count]) => Ok(WaitCnt {
             loadcnt: Some(wait_count(count, 63)?),
+            dscnt: None,
+            kmcnt: None,
+        }),
+        ("s_wait_dscnt", [count]) => Ok(WaitCnt {
+            loadcnt: None,
+            dscnt: Some(wait_count(count, 63)?),
             kmcnt: None,
         }),
         ("s_wait_kmcnt", [count]) => Ok(WaitCnt {
             loadcnt: None,
+            dscnt: None,
             kmcnt: Some(wait_count(count, 31)?),
         }),
+        ("s_wait_loadcnt_dscnt", [counts]) => lower_loadcnt_dscnt(counts),
         // RDNA 4's S_CLAUSE holds the clause's length less one in SIMM16[5:0].
         ("s_clause", [length]) => {
             immediate(length, 63).ok_or("expected a clause length from 0 to 63")?;
@@ -175,9 +193,23 @@ fn lower_instruction(instruction: &Instruction) -> Result<LoweredInstr, &'static
         ("s_delay_alu", []) => Ok(DelayAlu),
         ("s_endpgm", []) => Ok(EndPgm),
         (
-            "s_load_b32" | "s_load_b64" | "s_load_b128" | "s_load_b256" | "global_load_b32"
-            | "global_load_b96" | "global_load_b128" | "global_store_b32" | "v_fma_f32"
-            | "s_wait_loadcnt" | "s_wait_kmcnt" | "s_clause" | "s_endpgm",
+            "s_load_b32"
+            | "s_load_b64"
+            | "s_load_b128"
+            | "s_load_b256"
+            | "global_load_b32"
+            | "global_load_b96"
+            | "global_load_b128"
+            | "global_store_b32"
+            | "v_fma_f32"
+            | "ds_store_b32"
+            | "ds_load_b32"
+            | "s_wait_loadcnt"
+            | "s_wait_dscnt"
+            | "s_wait_kmcnt"
+            | "s_wait_loadcnt_dscnt"
+            | "s_clause"
+            | "s_endpgm",
             _,
         ) => Err("unsupported operand count"),
         _ => Err(UNKNOWN_OPCODE),
@@ -307,6 +339,29 @@ fn global_address(
     })
 }
 
+/// RDNA 4's S_WAIT_LOADCNT_DSCNT reads the load count in SIMM16[13:8] and the LDS count in
+/// SIMM16[5:0]; a value with another bit set is not modeled.
+fn lower_loadcnt_dscnt(counts: &Operand) -> Result<LoweredInstr, &'static str> {
+    let counts = immediate(counts, 0x3f3f)
+        .filter(|counts| counts & 0xc0 == 0)
+        .ok_or("unsupported wait counter or value")?;
+    Ok(LoweredInstr::WaitCnt {
+        loadcnt: Some((counts >> 8) as u8),
+        dscnt: Some((counts & 0x3f) as u8),
+        kmcnt: None,
+    })
+}
+
+fn lds_offset(modifiers: &[Operand]) -> Result<u16, &'static str> {
+    match modifiers {
+        [] => Ok(0),
+        [Operand::Offset(offset)] => {
+            u16::try_from(*offset).map_err(|_| "expected an unsigned 16-bit byte offset")
+        }
+        _ => Err("unsupported operand count"),
+    }
+}
+
 fn wait_count(operand: &Operand, max: u32) -> Result<u8, &'static str> {
     immediate(operand, max)
         .map(|count| count as u8)
@@ -433,6 +488,7 @@ mod tests {
                 },
                 WaitCnt {
                     loadcnt: None,
+                    dscnt: None,
                     kmcnt: Some(0),
                 },
                 GlobalLoad {
@@ -445,6 +501,7 @@ mod tests {
                 },
                 WaitCnt {
                     loadcnt: Some(0),
+                    dscnt: None,
                     kmcnt: None,
                 },
                 GlobalStore {
@@ -522,6 +579,47 @@ mod tests {
         assert_eq!(
             instruction_error(&dual("v_dual_mov_b32 v1, 0 :: v_lshlrev_b32_e32 v0, 2, v0")),
             (1, "v_dual_mov_b32".into(), "unsupported instruction")
+        );
+    }
+
+    #[test]
+    fn lowers_the_lds_instructions_and_their_waits() {
+        let shift = "v_lshlrev_b32_e32 v0, 2, v0";
+        let lines = [
+            "ds_store_b32 v1, v2",
+            "ds_load_b32 v3, v0 offset:8",
+            "s_wait_dscnt 0x1",
+            "s_wait_loadcnt_dscnt 0x203",
+        ];
+        let kernel = lower(&COPY.replace(shift, &lines.join("\n\t"))).unwrap();
+        let wait = |loadcnt, dscnt| WaitCnt {
+            loadcnt,
+            dscnt,
+            kmcnt: None,
+        };
+
+        let expected = [
+            DsStore {
+                addr: Vgpr(1),
+                offset: 0,
+                data: DsStoreData::B32(Vgpr(2)),
+            },
+            DsLoad {
+                dst: DsLoadDst::B32(Vgpr(3)),
+                addr: Vgpr(0),
+                offset: 8,
+            },
+            wait(None, Some(1)),
+            wait(Some(2), Some(3)),
+        ];
+        assert_eq!(kernel.instructions.as_slice()[1..5], expected);
+
+        // A combined wait with a bit outside its two counts.
+        let wide = COPY.replace(shift, "s_wait_loadcnt_dscnt 0x40");
+        let reason = "unsupported wait counter or value";
+        assert_eq!(
+            instruction_error(&wide),
+            (1, "s_wait_loadcnt_dscnt".into(), reason)
         );
     }
 

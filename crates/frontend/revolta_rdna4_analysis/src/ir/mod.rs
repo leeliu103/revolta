@@ -74,6 +74,34 @@ impl GlobalStoreSrc {
     }
 }
 
+/// The VGPRs a DS store reads at one address, one per 32 bits: a single VGPR.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DsStoreData {
+    B32(Vgpr),
+}
+
+impl DsStoreData {
+    pub fn regs(self) -> Vec<Vgpr> {
+        match self {
+            Self::B32(reg) => vec![reg],
+        }
+    }
+}
+
+/// The VGPRs a DS load writes from one address, one per 32 bits: a single VGPR.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DsLoadDst {
+    B32(Vgpr),
+}
+
+impl DsLoadDst {
+    pub fn regs(&self) -> &[Vgpr] {
+        match self {
+            Self::B32(reg) => std::slice::from_ref(reg),
+        }
+    }
+}
+
 /// A global instruction's address in each lane: an SGPR-pair base plus a 32-bit VGPR offset,
 /// plus a signed 24-bit immediate byte offset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -194,9 +222,22 @@ pub enum LoweredInstr {
         src: GlobalStoreSrc,
         address: GlobalAddress,
     },
+    /// Each lane stores `data` in the LDS at its address VGPR plus the byte `offset`.
+    DsStore {
+        addr: Vgpr,
+        offset: u16,
+        data: DsStoreData,
+    },
+    /// Each lane loads `dst` from the LDS at its address VGPR plus the byte `offset`.
+    DsLoad {
+        dst: DsLoadDst,
+        addr: Vgpr,
+        offset: u16,
+    },
     /// An omitted counter is unconstrained, not an implicit wait for zero.
     WaitCnt {
         loadcnt: Option<u8>,
+        dscnt: Option<u8>,
         kmcnt: Option<u8>,
     },
     /// `s_clause` groups the memory instructions behind it for the hardware; the grouping
@@ -221,6 +262,8 @@ impl LoweredInstr {
             Self::Dual { .. } => "vector op (dual)",
             Self::GlobalLoad { .. } => "global_load",
             Self::GlobalStore { .. } => "global_store",
+            Self::DsStore { .. } => "ds_store",
+            Self::DsLoad { .. } => "ds_load",
             Self::WaitCnt { .. } => "s_wait",
             Self::Clause => "s_clause",
             Self::DelayAlu => "s_delay_alu",

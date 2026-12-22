@@ -53,7 +53,16 @@ impl Interpreter<'_> {
                 ScalarLoadDst::B128(regs) => self.scalar_load(wave, regs, *base, *offset),
                 ScalarLoadDst::B256(regs) => self.scalar_load(wave, regs, *base, *offset),
             },
-            LoweredInstr::WaitCnt { loadcnt, kmcnt } => {
+            LoweredInstr::WaitCnt {
+                loadcnt,
+                dscnt,
+                kmcnt,
+            } => {
+                // No instruction counts on the LDS counter yet.
+                if dscnt.is_some() {
+                    return Err(EvalError::UnsupportedInstruction);
+                }
+
                 // LLVM assumes scalar loads return out of order, so only kmcnt 0 says which are
                 // ready; a partial wait with one in flight is not modeled.
                 let scalar_load_in_flight = !self.waves[wave].km_in_flight.is_empty();

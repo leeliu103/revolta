@@ -107,6 +107,9 @@ impl<'a> Interpreter<'a> {
             LoweredInstr::WaitCnt { .. } | LoweredInstr::Clause | LoweredInstr::DelayAlu => {
                 self.execute_scalar(wave, instruction)?;
             }
+            LoweredInstr::DsStore { .. } | LoweredInstr::DsLoad { .. } => {
+                return Err(EvalError::UnsupportedInstruction);
+            }
             // Every other instruction computes register values or accesses global memory.
             LoweredInstr::ScalarLoad { .. }
             | LoweredInstr::BinOp { .. }
@@ -145,7 +148,9 @@ impl<'a> Interpreter<'a> {
                 }
                 Ok(())
             }
-            LoweredInstr::WaitCnt { .. }
+            LoweredInstr::DsStore { .. }
+            | LoweredInstr::DsLoad { .. }
+            | LoweredInstr::WaitCnt { .. }
             | LoweredInstr::Clause
             | LoweredInstr::DelayAlu
             | LoweredInstr::EndPgm => Err(EvalError::UnsupportedInstruction),
@@ -405,6 +410,7 @@ mod tests {
         };
         let wait = LoweredInstr::WaitCnt {
             loadcnt: None,
+            dscnt: None,
             kmcnt: Some(0),
         };
 

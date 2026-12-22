@@ -12,7 +12,7 @@ mod lower;
 pub use analysis::{AnalysisError, AnalysisResult, Rdna4AnalysisConfig, analyze};
 pub use eval::{ArrayDef, ArrayKind, EvalError, OutputType, Terminal, WaveId, WorkgroupLaunch};
 pub use ir::{
-    BinOp, DualHalf, GlobalAddress, GlobalLoadDst, GlobalStoreSrc, InstrId, LoweredInstr,
-    LoweredKernel, ScalarLoadDst, Sgpr, TernaryOp, UnaryOp, Vgpr, Vop3Src,
+    BinOp, DsLoadDst, DsStoreData, DualHalf, GlobalAddress, GlobalLoadDst, GlobalStoreSrc, InstrId,
+    LoweredInstr, LoweredKernel, ScalarLoadDst, Sgpr, TernaryOp, UnaryOp, Vgpr, Vop3Src,
 };
 pub use lower::{LowerError, declares_gfx1201, lower_kernel};
