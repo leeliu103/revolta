@@ -79,3 +79,20 @@ fn the_convolution_2d_kernel_writes_its_expected_outputs() {
         ],
     );
 }
+
+/// The elements of each 8 x 8 matrix; work-item `i` computes element `i` of the product.
+const MATMUL_ELEMENTS: u32 = 8 * 8;
+
+#[test]
+fn the_matmul_kernel_writes_its_expected_outputs() {
+    let len = u64::from(MATMUL_ELEMENTS);
+    common::rdna4::check_run_on(
+        "success/matmul",
+        MATMUL_ELEMENTS,
+        &[
+            array_of("a", 0x10000, len, ArrayKind::Input),
+            array_of("b", 0x20000, len, ArrayKind::Input),
+            array_of("c", 0x30000, len, ArrayKind::Output(F32)),
+        ],
+    );
+}

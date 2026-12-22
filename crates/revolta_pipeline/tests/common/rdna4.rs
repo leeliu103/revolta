@@ -37,6 +37,11 @@ pub fn check_run(name: &str, arrays: &[ArrayDef]) {
     check_run_kernel(name, kernel_of(name), WORKITEMS, &kernarg(arrays), arrays);
 }
 
+/// `check_run` on a workgroup of `workitems` work-items along X.
+pub fn check_run_on(name: &str, workitems: u32, arrays: &[ArrayDef]) {
+    check_run_kernel(name, kernel_of(name), workitems, &kernarg(arrays), arrays);
+}
+
 /// The kernel a fixture is named after: the last component of `success/copy`.
 fn kernel_of(fixture: &str) -> &str {
     fixture.rsplit('/').next().unwrap_or(fixture)
