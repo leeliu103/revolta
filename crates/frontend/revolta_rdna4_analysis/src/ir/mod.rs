@@ -288,7 +288,10 @@ pub enum BinOp {
     AddF32,
     /// `src0 - src1`.
     SubF32,
+    /// `src1 - src0`.
+    SubRevF32,
     MulF32,
+    MinF32,
     MaxF32,
 }
 

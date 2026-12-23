@@ -42,7 +42,12 @@ fn operand_type(op: BinOp) -> OperandType {
         | BinOp::MulHiU32U24
         | BinOp::MulI32I24
         | BinOp::MulHiI32I24 => OperandType::Word,
-        BinOp::AddF32 | BinOp::SubF32 | BinOp::MulF32 | BinOp::MaxF32 => OperandType::F32,
+        BinOp::AddF32
+        | BinOp::SubF32
+        | BinOp::SubRevF32
+        | BinOp::MulF32
+        | BinOp::MinF32
+        | BinOp::MaxF32 => OperandType::F32,
     }
 }
 
@@ -121,7 +126,9 @@ pub(super) fn evaluate_bin_op(
         }
         BinOp::AddF32 => arena.add(F32, a, b),
         BinOp::SubF32 => arena.sub(F32, a, b),
+        BinOp::SubRevF32 => arena.sub(F32, b, a),
         BinOp::MulF32 => arena.mul(F32, a, b),
+        BinOp::MinF32 => arena.min(F32, a, b),
         BinOp::MaxF32 => arena.max(F32, a, b),
     })
 }
@@ -913,7 +920,7 @@ mod tests {
     }
 
     #[test]
-    fn takes_the_maximum_of_floats() {
+    fn takes_the_minimum_and_maximum_of_floats() {
         let mut arena = ExprArena::new();
         let name = arena.intern_string("a");
         let x = arena.input_element(name, 0);
@@ -921,6 +928,8 @@ mod tests {
 
         let max = float_op(&mut arena, BinOp::MaxF32, zero, x).unwrap();
         assert_eq!(max, "max(0, a[0])");
+        let min = float_op(&mut arena, BinOp::MinF32, zero, x).unwrap();
+        assert_eq!(min, "min(0, a[0])");
     }
 
     #[test]
@@ -953,6 +962,16 @@ mod tests {
         assert_eq!(difference, "(a[0] - a[1])");
         let from_two = float_op(&mut arena, BinOp::SubF32, two, x).unwrap();
         assert_eq!(from_two, "(2 - a[0])");
+    }
+
+    #[test]
+    fn subtracts_the_first_float_from_the_second() {
+        let mut arena = ExprArena::new();
+        let name = arena.intern_string("a");
+        let [x, y] = [0, 1].map(|index| arena.input_element(name, index));
+
+        let difference = float_op(&mut arena, BinOp::SubRevF32, x, y).unwrap();
+        assert_eq!(difference, "(a[1] - a[0])");
     }
 
     /// `op` of a constant first source and `value` in one lane.

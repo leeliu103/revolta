@@ -215,7 +215,9 @@ fn lower_instruction(
         ("v_mul_hi_i32_i24_e32", operands) => lower_bin_op(ir::BinOp::MulHiI32I24, operands),
         ("v_add_f32_e32", operands) => lower_bin_op(ir::BinOp::AddF32, operands),
         ("v_sub_f32_e32", operands) => lower_bin_op(ir::BinOp::SubF32, operands),
+        ("v_subrev_f32_e32", operands) => lower_bin_op(ir::BinOp::SubRevF32, operands),
         ("v_mul_f32_e32", operands) => lower_bin_op(ir::BinOp::MulF32, operands),
+        ("v_min_num_f32_e32", operands) => lower_bin_op(ir::BinOp::MinF32, operands),
         ("v_max_num_f32_e32", operands) => lower_bin_op(ir::BinOp::MaxF32, operands),
         ("v_ldexp_f32", [dst, src0, src1]) => Ok(LdexpF32 {
             dst: vgpr(dst).ok_or("expected one destination VGPR")?,
@@ -620,7 +622,12 @@ fn lower_dual_half(half: &Instruction) -> Result<DualHalf, &'static str> {
     let single = match half.opcode.as_str() {
         "v_dual_mov_b32" => lower_unary_op(ir::UnaryOp::Mov32, &half.operands)?,
         "v_dual_lshlrev_b32" => lower_bin_op(ir::BinOp::LShlRev32, &half.operands)?,
+        "v_dual_add_f32" => lower_bin_op(ir::BinOp::AddF32, &half.operands)?,
+        "v_dual_sub_f32" => lower_bin_op(ir::BinOp::SubF32, &half.operands)?,
+        "v_dual_subrev_f32" => lower_bin_op(ir::BinOp::SubRevF32, &half.operands)?,
         "v_dual_mul_f32" => lower_bin_op(ir::BinOp::MulF32, &half.operands)?,
+        "v_dual_min_num_f32" => lower_bin_op(ir::BinOp::MinF32, &half.operands)?,
+        "v_dual_max_num_f32" => lower_bin_op(ir::BinOp::MaxF32, &half.operands)?,
         "v_dual_fmac_f32" => lower_fmac(&half.operands)?,
         _ => return Err(UNKNOWN_OPCODE),
     };
@@ -1145,6 +1152,42 @@ mod tests {
             instruction_error(&dual("v_dual_mov_b32 v1, 0 :: v_lshlrev_b32_e32 v0, 2, v0")),
             (1, "v_dual_mov_b32".into(), "unsupported instruction")
         );
+    }
+
+    #[test]
+    fn lowers_a_float_half_as_its_single_instruction() {
+        let with = |line: &str| COPY.replace("v_lshlrev_b32_e32 v0, 2, v0", line);
+        let pairs = [
+            ("v_dual_add_f32", "v_add_f32_e32"),
+            ("v_dual_sub_f32", "v_sub_f32_e32"),
+            ("v_dual_subrev_f32", "v_subrev_f32_e32"),
+            ("v_dual_min_num_f32", "v_min_num_f32_e32"),
+            ("v_dual_max_num_f32", "v_max_num_f32_e32"),
+        ];
+
+        for (half, single) in pairs {
+            let dual = with(&format!("{half} v3, 2.0, v1 :: v_dual_mov_b32 v0, 0"));
+            let Dual { halves } = lower(&dual).unwrap().instructions.as_slice()[1] else {
+                panic!("expected a dual instruction");
+            };
+            let single = with(&format!("{single} v3, 2.0, v1"));
+            let LoweredInstr::BinOp {
+                op,
+                dst,
+                src0,
+                src1,
+            } = lower(&single).unwrap().instructions.as_slice()[1]
+            else {
+                panic!("expected a two-source operation");
+            };
+            let expected = DualHalf::Bin {
+                op,
+                dst,
+                src0,
+                src1,
+            };
+            assert_eq!(halves[0], expected, "{half}");
+        }
     }
 
     #[test]
