@@ -455,7 +455,8 @@ fn lower_unary_op(op: ir::UnaryOp, operands: &[Operand]) -> Result<LoweredInstr,
     Ok(LoweredInstr::UnaryOp {
         op,
         dst: vgpr(dst).ok_or("expected one destination VGPR")?,
-        src: bin_op_source(src).ok_or("expected a VGPR, an SGPR or a 32-bit constant source")?,
+        src: bin_op_source(src)
+            .ok_or("expected a VGPR, an SGPR or a 32-bit constant first source")?,
     })
 }
 
@@ -979,7 +980,7 @@ mod tests {
         let halves = [mov(1, Sgpr::TTMP9), mov(2, Sgpr::TTMP7)];
         assert_eq!(kernel.instructions.as_slice()[1], Dual { halves });
 
-        let source = "expected a VGPR, an SGPR or a 32-bit constant source";
+        let source = "expected a VGPR, an SGPR or a 32-bit constant first source";
         let other = instruction_error(&with("v_mov_b32_e32 v1, ttmp8"));
         assert_eq!(other, (1, "v_mov_b32_e32".into(), source));
 
