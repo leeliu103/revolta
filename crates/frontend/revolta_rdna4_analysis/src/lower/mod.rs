@@ -1,14 +1,15 @@
 //! Lowering parsed RDNA 4 assembly into typed instructions for symbolic execution.
 
+use std::collections::BTreeMap;
 use std::fmt;
 
 use id_collections::IdVec;
 
 use crate::frontend::ast::{Instruction, Kernel, Operand, RegFile};
 use crate::ir::{
-    self, BufferAddress, BufferImmOffset, DsLoadDst, DsStoreData, DualHalf, GlobalAddress,
-    GlobalLoadDst, GlobalStoreSrc, LaneMask, LoweredInstr, LoweredKernel, ScalarCmpOp,
-    ScalarLoadDst, ScalarSrc, ScalarSrc64, Sgpr, Vgpr, Vop3Src,
+    self, BranchCondition, BufferAddress, BufferImmOffset, DsLoadDst, DsStoreData, DualHalf,
+    GlobalAddress, GlobalLoadDst, GlobalStoreSrc, InstrId, LaneMask, LoweredInstr, LoweredKernel,
+    ScalarCmpOp, ScalarLoadDst, ScalarSrc, ScalarSrc64, Sgpr, Vgpr, Vop3Src,
 };
 
 #[derive(Debug, PartialEq, Eq)]
@@ -54,14 +55,16 @@ pub fn lower_kernel(kernel: &Kernel) -> Result<LoweredKernel, LowerError> {
         .iter()
         .enumerate()
         .map(|(index, instruction)| {
-            lower_instruction(instruction).map_err(|reason| LowerError::Instruction {
-                index,
-                opcode: instruction.opcode.clone(),
-                reason,
+            lower_instruction(instruction, &kernel.labels).map_err(|reason| {
+                LowerError::Instruction {
+                    index,
+                    opcode: instruction.opcode.clone(),
+                    reason,
+                }
             })
         })
         .collect::<Result<Vec<_>, _>>()?;
-    if let Some(index) = unpaired_barrier_half(&instructions) {
+    if let Some(index) = unpaired_barrier_half(&instructions, &kernel.labels) {
         return Err(LowerError::Instruction {
             index,
             opcode: kernel.instructions[index].opcode.clone(),
@@ -77,15 +80,22 @@ pub fn lower_kernel(kernel: &Kernel) -> Result<LoweredKernel, LowerError> {
 }
 
 /// RDNA 4 writes the workgroup barrier as two instructions. Only a signal directly followed by
-/// its wait is modeled, as one barrier: the index of a half without the other, if any.
-fn unpaired_barrier_half(instructions: &[LoweredInstr]) -> Option<usize> {
+/// its wait is modeled, as one barrier: the index of a half without the other, if any. A label
+/// between the two parts them, as a branch to it reaches the wait without the signal.
+fn unpaired_barrier_half(
+    instructions: &[LoweredInstr],
+    labels: &BTreeMap<String, usize>,
+) -> Option<usize> {
     let is = |index: usize, half: LoweredInstr| instructions.get(index) == Some(&half);
+    let labeled = |index: usize| labels.values().any(|target| *target == index);
     instructions
         .iter()
         .enumerate()
         .position(|(index, instruction)| match instruction {
             LoweredInstr::BarrierSignal => !is(index + 1, LoweredInstr::BarrierWait),
-            LoweredInstr::BarrierWait => index == 0 || !is(index - 1, LoweredInstr::BarrierSignal),
+            LoweredInstr::BarrierWait => {
+                index == 0 || !is(index - 1, LoweredInstr::BarrierSignal) || labeled(index)
+            }
             _ => false,
         })
 }
@@ -110,7 +120,10 @@ pub fn declares_gfx1201(source: &str) -> bool {
 /// What lowering reports for an opcode it does not know.
 const UNKNOWN_OPCODE: &str = "unsupported instruction";
 
-fn lower_instruction(instruction: &Instruction) -> Result<LoweredInstr, &'static str> {
+fn lower_instruction(
+    instruction: &Instruction,
+    labels: &BTreeMap<String, usize>,
+) -> Result<LoweredInstr, &'static str> {
     use LoweredInstr::*;
     if let Some(second) = &instruction.second {
         return lower_dual(instruction, second);
@@ -171,6 +184,14 @@ fn lower_instruction(instruction: &Instruction) -> Result<LoweredInstr, &'static
         ("s_or_b64", operands) => lower_scalar_op64(ir::ScalarOp64::OrB64, operands),
         ("s_cmp_lg_u32", operands) => lower_scalar_cmp(ir::ScalarCmpOp::LgU32, operands),
         ("s_cmp_eq_u64", operands) => lower_scalar_cmp64(ir::ScalarCmp64Op::EqU64, operands),
+        ("s_cbranch_scc0", [target]) => Ok(CondBranch {
+            condition: BranchCondition::Scc0,
+            target: branch_target(target, labels)?,
+        }),
+        ("s_cbranch_scc1", [target]) => Ok(CondBranch {
+            condition: BranchCondition::Scc1,
+            target: branch_target(target, labels)?,
+        }),
         ("v_readfirstlane_b32", [dst, src]) => Ok(ReadFirstLane {
             dst: sgpr(dst).ok_or("expected one destination SGPR")?,
             src: vgpr(src).ok_or("expected one source VGPR")?,
@@ -319,6 +340,8 @@ fn lower_instruction(instruction: &Instruction) -> Result<LoweredInstr, &'static
             | "s_load_b512"
             | "s_movk_i32"
             | "s_mov_b32"
+            | "s_cbranch_scc0"
+            | "s_cbranch_scc1"
             | "global_load_b32"
             | "global_load_b96"
             | "global_load_b128"
@@ -375,6 +398,19 @@ fn lower_scalar_op32(
         src0,
         src1,
     })
+}
+
+fn branch_target(
+    operand: &Operand,
+    labels: &BTreeMap<String, usize>,
+) -> Result<InstrId, &'static str> {
+    let Operand::Label(label) = operand else {
+        return Err("expected a label");
+    };
+    let index = labels.get(label).ok_or("undefined label")?;
+    Ok(InstrId(
+        u32::try_from(*index).map_err(|_| "label beyond 2^32 instructions")?,
+    ))
 }
 
 fn lower_scalar_op64(
@@ -1119,6 +1155,9 @@ mod tests {
             (1, "s_barrier_wait".into(), unpaired)
         );
 
+        let parted = "s_barrier_signal -1\n.Lwait:\n\ts_barrier_wait -1";
+        assert_eq!(error(parted), (2, "s_barrier_wait".into(), unpaired));
+
         // A named barrier, and gfx950's one-instruction barrier.
         let named = "s_barrier_signal 1\n\ts_barrier_wait 1";
         assert_eq!(error(named), signal("expected the workgroup barrier, -1"));
@@ -1379,6 +1418,31 @@ mod tests {
         let odd = instruction_error(&with("s_or_b64 s[3:4], s[10:11], s[8:9]"));
         let destination = "expected an aligned SGPR destination pair";
         assert_eq!(odd, (1, "s_or_b64".into(), destination));
+    }
+
+    #[test]
+    fn lowers_a_conditional_branch_to_the_instruction_its_label_precedes() {
+        let with = |lines: &str| COPY.replace("v_lshlrev_b32_e32 v0, 2, v0", lines);
+        let branch = |condition, target| CondBranch {
+            condition,
+            target: InstrId(target),
+        };
+
+        let back = lower(&with(
+            ".Lback:\n\ts_cmp_lg_u32 s2, 0\n\ts_cbranch_scc1 .Lback",
+        ))
+        .unwrap();
+        let taken_if_set = branch(BranchCondition::Scc1, 1);
+        assert_eq!(back.instructions.as_slice()[2], taken_if_set);
+
+        let ahead = lower(&with("s_cbranch_scc0 .Lahead\n.Lahead:")).unwrap();
+        let taken_if_clear = branch(BranchCondition::Scc0, 2);
+        assert_eq!(ahead.instructions.as_slice()[1], taken_if_clear);
+
+        let undefined = instruction_error(&with("s_cbranch_scc0 .Lnowhere"));
+        assert_eq!(undefined, (1, "s_cbranch_scc0".into(), "undefined label"));
+        let register = instruction_error(&with("s_cbranch_scc0 s2"));
+        assert_eq!(register, (1, "s_cbranch_scc0".into(), "expected a label"));
     }
 
     #[test]

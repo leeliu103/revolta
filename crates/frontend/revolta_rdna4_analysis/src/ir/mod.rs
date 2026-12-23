@@ -95,6 +95,15 @@ pub enum ScalarCmp64Op {
     EqU64,
 }
 
+/// The condition of a conditional branch, which is uniform across the wave.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BranchCondition {
+    /// SCC is clear.
+    Scc0,
+    /// SCC is set.
+    Scc1,
+}
+
 /// A lane mask that selects or receives one bit per lane of a 32-lane wave: VCC's low half or
 /// an SGPR.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -378,6 +387,10 @@ pub enum LoweredInstr {
         src0: ScalarSrc64,
         src1: ScalarSrc64,
     },
+    CondBranch {
+        condition: BranchCondition,
+        target: InstrId,
+    },
     /// Copy the lowest active lane's value into an SGPR. Every lane of a wave is active, so
     /// that lane is lane 0.
     ReadFirstLane {
@@ -529,6 +542,7 @@ impl LoweredInstr {
             Self::ScalarOp64 { .. } => "scalar op (64-bit)",
             Self::ScalarCmp { .. } => "s_cmp",
             Self::ScalarCmp64 { .. } => "s_cmp (64-bit)",
+            Self::CondBranch { .. } => "s_cbranch",
             Self::ReadFirstLane { .. } => "v_readfirstlane_b32",
             Self::BinOp { .. } => "vector op",
             Self::UnaryOp { .. } => "vector op (1 source)",
