@@ -110,16 +110,18 @@ impl GlobalLoadDst {
     }
 }
 
-/// The VGPRs a global store reads, one per 32 bits: a single VGPR.
+/// The VGPRs a global store reads, one per 32 bits: a single VGPR or a tuple of two.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GlobalStoreSrc {
     B32(Vgpr),
+    B64([Vgpr; 2]),
 }
 
 impl GlobalStoreSrc {
     pub fn regs(self) -> Vec<Vgpr> {
         match self {
             Self::B32(reg) => vec![reg],
+            Self::B64(regs) => regs.to_vec(),
         }
     }
 }

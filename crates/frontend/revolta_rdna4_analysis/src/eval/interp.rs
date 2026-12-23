@@ -572,6 +572,24 @@ mod tests {
     }
 
     #[test]
+    fn a_two_word_store_writes_consecutive_elements() {
+        let load = "global_load_b32 v1, v0, s[0:1]";
+        let store = "global_store_b32 v0, v1, s[2:3]";
+        let pair = "v_lshlrev_b32_e32 v0, 1, v0\n\tglobal_store_b64 v0, v[3:4], s[2:3]";
+        let source = COPY
+            .replace(load, "global_load_b128 v[1:4], v0, s[0:1]")
+            .replace(store, pair);
+
+        let (terminal, elements) = run_kernel(&source, 128);
+        let stored = |i: u64| [(2 * i, i + 2), (2 * i + 1, i + 3)];
+        let expected = (0..64).flat_map(stored);
+        let expected: Vec<_> = expected
+            .map(|(to, from)| (to, format!("in[{from}]")))
+            .collect();
+        assert_eq!((terminal, elements), (Terminal::Completed, expected));
+    }
+
+    #[test]
     fn an_address_offset_moves_the_access() {
         let load = "global_load_b32 v1, v0, s[0:1]";
         let shifted = COPY.replace(load, "global_load_b32 v1, v0, s[0:1] offset:4");

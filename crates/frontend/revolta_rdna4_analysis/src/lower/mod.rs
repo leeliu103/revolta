@@ -217,6 +217,10 @@ fn lower_instruction(instruction: &Instruction) -> Result<LoweredInstr, &'static
             src: GlobalStoreSrc::B32(vgpr(src).ok_or("expected one source VGPR")?),
             address: global_address(vaddr, saddr, offset)?,
         }),
+        ("global_store_b64", [vaddr, src, saddr, offset @ ..]) => Ok(GlobalStore {
+            src: GlobalStoreSrc::B64(vgprs(src).ok_or("expected a VGPR source pair")?),
+            address: global_address(vaddr, saddr, offset)?,
+        }),
         ("global_inv", []) => Ok(GlobalInv),
         ("ds_store_b32", [addr, data, offset @ ..]) => Ok(DsStore {
             addr: vgpr(addr).ok_or("expected one address VGPR")?,
@@ -265,6 +269,7 @@ fn lower_instruction(instruction: &Instruction) -> Result<LoweredInstr, &'static
             | "global_load_b96"
             | "global_load_b128"
             | "global_store_b32"
+            | "global_store_b64"
             | "v_readfirstlane_b32"
             | "v_fma_f32"
             | "v_ldexp_f32"
@@ -1034,6 +1039,10 @@ mod tests {
         assert_eq!(
             instruction_error(&with("global_load_b32 v1, v0", "global_load_b32 v1")),
             (3, "global_load_b32".into(), "unsupported operand count")
+        );
+        assert_eq!(
+            instruction_error(&with("global_store_b32 v0, v1", "global_store_b64 v0, v1")),
+            (5, "global_store_b64".into(), "expected a VGPR source pair")
         );
     }
 }
