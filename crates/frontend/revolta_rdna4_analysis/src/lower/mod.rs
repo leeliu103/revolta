@@ -8,7 +8,7 @@ use crate::frontend::ast::{Instruction, Kernel, Operand, RegFile};
 use crate::ir::{
     self, BufferAddress, BufferImmOffset, DsLoadDst, DsStoreData, DualHalf, GlobalAddress,
     GlobalLoadDst, GlobalStoreSrc, LaneMask, LoweredInstr, LoweredKernel, ScalarCmpOp,
-    ScalarLoadDst, ScalarSrc, Sgpr, Vgpr, Vop3Src,
+    ScalarLoadDst, ScalarSrc, ScalarSrc64, Sgpr, Vgpr, Vop3Src,
 };
 
 #[derive(Debug, PartialEq, Eq)]
@@ -168,7 +168,9 @@ fn lower_instruction(instruction: &Instruction) -> Result<LoweredInstr, &'static
         ("s_and_b32", operands) => lower_scalar_op32(ir::ScalarOp32::AndB32, operands),
         ("s_lshr_b32", operands) => lower_scalar_op32(ir::ScalarOp32::LShrB32, operands),
         ("s_cselect_b32", operands) => lower_scalar_op32(ir::ScalarOp32::CSelectB32, operands),
+        ("s_or_b64", operands) => lower_scalar_op64(ir::ScalarOp64::OrB64, operands),
         ("s_cmp_lg_u32", operands) => lower_scalar_cmp(ir::ScalarCmpOp::LgU32, operands),
+        ("s_cmp_eq_u64", operands) => lower_scalar_cmp64(ir::ScalarCmp64Op::EqU64, operands),
         ("v_readfirstlane_b32", [dst, src]) => Ok(ReadFirstLane {
             dst: sgpr(dst).ok_or("expected one destination SGPR")?,
             src: vgpr(src).ok_or("expected one source VGPR")?,
@@ -375,6 +377,33 @@ fn lower_scalar_op32(
     })
 }
 
+fn lower_scalar_op64(
+    op: ir::ScalarOp64,
+    operands: &[Operand],
+) -> Result<LoweredInstr, &'static str> {
+    let [dst, src0, src1] = operands else {
+        return Err("unsupported operand count");
+    };
+    let (src0, src1) = scalar_sources64(src0, src1)?;
+    Ok(LoweredInstr::ScalarOp64 {
+        op,
+        dst: sgprs(dst).ok_or("expected an aligned SGPR destination pair")?,
+        src0,
+        src1,
+    })
+}
+
+fn lower_scalar_cmp64(
+    op: ir::ScalarCmp64Op,
+    operands: &[Operand],
+) -> Result<LoweredInstr, &'static str> {
+    let [src0, src1] = operands else {
+        return Err("unsupported operand count");
+    };
+    let (src0, src1) = scalar_sources64(src0, src1)?;
+    Ok(LoweredInstr::ScalarCmp64 { op, src0, src1 })
+}
+
 fn lower_scalar_cmp(op: ScalarCmpOp, operands: &[Operand]) -> Result<LoweredInstr, &'static str> {
     let [src0, src1] = operands else {
         return Err("unsupported operand count");
@@ -407,6 +436,37 @@ fn scalar_source(operand: &Operand) -> Option<ScalarSrc> {
     constant(operand)
         .map(ScalarSrc::Const)
         .or_else(|| scalar_register(operand).map(ScalarSrc::Sgpr))
+}
+
+/// Supported 64-bit sources are register pairs and constants. Inline integers sign-extend,
+/// and a literal must have a clear sign bit, so zero and sign extension agree.
+fn scalar_source64(operand: &Operand) -> Result<ScalarSrc64, &'static str> {
+    match operand {
+        Operand::Imm(value) if (-16..=i64::from(i32::MAX)).contains(value) => {
+            Ok(ScalarSrc64::Const(*value as u64))
+        }
+        _ => sgprs(operand)
+            .map(ScalarSrc64::Sgprs)
+            .ok_or("expected an SGPR pair or a constant with a defined 64-bit extension"),
+    }
+}
+
+/// Whether a 64-bit source is a constant that only a literal can encode.
+fn is_literal64(src: ScalarSrc64) -> bool {
+    matches!(src, ScalarSrc64::Const(bits) if !(-16..=64).contains(&(bits as i64)))
+}
+
+/// A SOP2 or SOPC encoding holds at most one 32-bit literal.
+fn scalar_sources64(
+    src0: &Operand,
+    src1: &Operand,
+) -> Result<(ScalarSrc64, ScalarSrc64), &'static str> {
+    let src0 = scalar_source64(src0)?;
+    let src1 = scalar_source64(src1)?;
+    if is_literal64(src0) && is_literal64(src1) && src0 != src1 {
+        return Err("expected at most one 32-bit literal");
+    }
+    Ok((src0, src1))
 }
 
 /// `dst, carry_out, src0, src1[, carry_in]`; the e32 encoding's carries are VCC, and the other
@@ -1287,6 +1347,38 @@ mod tests {
         let with_dst = instruction_error(&with("s_cmp_lg_u32 s2, s3, 0"));
         let count = "unsupported operand count";
         assert_eq!(with_dst, (1, "s_cmp_lg_u32".into(), count));
+    }
+
+    #[test]
+    fn lowers_the_64_bit_scalar_or_and_comparison() {
+        let with = |line: &str| COPY.replace("v_lshlrev_b32_e32 v0, 2, v0", line);
+        let lowered = |line: &str| lower(&with(line)).unwrap().instructions.as_slice()[1].clone();
+        let pair = |first| ScalarSrc64::Sgprs([Sgpr(first), Sgpr(first + 1)]);
+
+        let or = ScalarOp64 {
+            op: ir::ScalarOp64::OrB64,
+            dst: [Sgpr(12), Sgpr(13)],
+            src0: pair(10),
+            src1: pair(8),
+        };
+        assert_eq!(lowered("s_or_b64 s[12:13], s[10:11], s[8:9]"), or);
+
+        // An inline integer sign-extends to 64 bits.
+        let compare = ScalarCmp64 {
+            op: ir::ScalarCmp64Op::EqU64,
+            src0: pair(8),
+            src1: ScalarSrc64::Const(u64::MAX),
+        };
+        assert_eq!(lowered("s_cmp_eq_u64 s[8:9], -1"), compare);
+
+        // Zero and sign extension disagree on a literal whose sign bit is set.
+        let literal = instruction_error(&with("s_cmp_eq_u64 s[8:9], 0x80000000"));
+        let source = "expected an SGPR pair or a constant with a defined 64-bit extension";
+        assert_eq!(literal, (1, "s_cmp_eq_u64".into(), source));
+
+        let odd = instruction_error(&with("s_or_b64 s[3:4], s[10:11], s[8:9]"));
+        let destination = "expected an aligned SGPR destination pair";
+        assert_eq!(odd, (1, "s_or_b64".into(), destination));
     }
 
     #[test]

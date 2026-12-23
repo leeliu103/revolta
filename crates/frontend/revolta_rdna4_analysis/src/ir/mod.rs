@@ -46,6 +46,14 @@ pub enum ScalarSrc {
     Const(u32),
 }
 
+/// A 64-bit scalar ALU source: an aligned SGPR pair or a constant (a sign-extended inline
+/// integer, or a 32-bit literal with a clear sign bit).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScalarSrc64 {
+    Sgprs([Sgpr; 2]),
+    Const(u64),
+}
+
 /// A 32-bit scalar ALU operation of two sources over words, with its effect on SCC.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScalarOp32 {
@@ -68,10 +76,23 @@ pub enum ScalarOp32 {
     CSelectB32,
 }
 
+/// A 64-bit scalar ALU operation of two sources over words.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScalarOp64 {
+    /// SCC is whether the result is nonzero.
+    OrB64,
+}
+
 /// A scalar comparison of two words, which writes SCC.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScalarCmpOp {
     LgU32,
+}
+
+/// A scalar comparison of two 64-bit values, which writes SCC.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScalarCmp64Op {
+    EqU64,
 }
 
 /// A lane mask that selects or receives one bit per lane of a 32-lane wave: VCC's low half or
@@ -341,10 +362,21 @@ pub enum LoweredInstr {
         src0: ScalarSrc,
         src1: ScalarSrc,
     },
+    ScalarOp64 {
+        op: ScalarOp64,
+        dst: [Sgpr; 2],
+        src0: ScalarSrc64,
+        src1: ScalarSrc64,
+    },
     ScalarCmp {
         op: ScalarCmpOp,
         src0: ScalarSrc,
         src1: ScalarSrc,
+    },
+    ScalarCmp64 {
+        op: ScalarCmp64Op,
+        src0: ScalarSrc64,
+        src1: ScalarSrc64,
     },
     /// Copy the lowest active lane's value into an SGPR. Every lane of a wave is active, so
     /// that lane is lane 0.
@@ -494,7 +526,9 @@ impl LoweredInstr {
             Self::ScalarLoad { .. } => "s_load",
             Self::MovScalar32 { .. } => "s_mov_b32",
             Self::ScalarOp32 { .. } => "scalar op",
+            Self::ScalarOp64 { .. } => "scalar op (64-bit)",
             Self::ScalarCmp { .. } => "s_cmp",
+            Self::ScalarCmp64 { .. } => "s_cmp (64-bit)",
             Self::ReadFirstLane { .. } => "v_readfirstlane_b32",
             Self::BinOp { .. } => "vector op",
             Self::UnaryOp { .. } => "vector op (1 source)",

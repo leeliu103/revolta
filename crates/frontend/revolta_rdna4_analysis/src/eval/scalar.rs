@@ -1,6 +1,9 @@
 //! Scalar instructions (memory and waits) for a wave, as another `impl Interpreter`.
 
-use crate::ir::{LoweredInstr, ScalarCmpOp, ScalarLoadDst, ScalarOp32, ScalarSrc, Sgpr};
+use crate::ir::{
+    LoweredInstr, ScalarCmp64Op, ScalarCmpOp, ScalarLoadDst, ScalarOp32, ScalarOp64, ScalarSrc,
+    ScalarSrc64, Sgpr,
+};
 
 use super::wave::{WaveId, WaveRegisters};
 use super::{EvalError, Interpreter};
@@ -73,11 +76,33 @@ impl Interpreter<'_> {
                 let (value, scc) = scalar_op32(&self.waves[wave].registers, *op, a, b)?;
                 self.write_scalar_word(wave, *dst, value, scc)
             }
+            LoweredInstr::ScalarOp64 {
+                op,
+                dst,
+                src0,
+                src1,
+            } => {
+                let a = self.read_scalar64(wave, *src0)?;
+                let b = self.read_scalar64(wave, *src1)?;
+                let value = scalar_op64(*op, a, b);
+                let registers = &mut self.waves[wave].registers;
+                registers.write_scc(value != 0);
+                registers.write_sgpr_pair(&mut self.arena, *dst, value)
+            }
             LoweredInstr::ScalarCmp { op, src0, src1 } => {
                 let a = self.read_scalar_word(wave, *src0)?;
                 let b = self.read_scalar_word(wave, *src1)?;
                 let scc = match op {
                     ScalarCmpOp::LgU32 => a != b,
+                };
+                self.waves[wave].registers.write_scc(scc);
+                Ok(())
+            }
+            LoweredInstr::ScalarCmp64 { op, src0, src1 } => {
+                let a = self.read_scalar64(wave, *src0)?;
+                let b = self.read_scalar64(wave, *src1)?;
+                let scc = match op {
+                    ScalarCmp64Op::EqU64 => a == b,
                 };
                 self.waves[wave].registers.write_scc(scc);
                 Ok(())
@@ -146,6 +171,17 @@ impl Interpreter<'_> {
         Ok(())
     }
 
+    /// A 64-bit source's concrete value.
+    fn read_scalar64(&self, wave: WaveId, src: ScalarSrc64) -> Result<u64, EvalError> {
+        match src {
+            ScalarSrc64::Sgprs(pair) => {
+                let registers = &self.waves[wave].registers;
+                registers.read_sgpr_pair(&self.arena, pair)
+            }
+            ScalarSrc64::Const(value) => Ok(value),
+        }
+    }
+
     /// Load `N` words from kernel arguments or global inputs into `dst`, pending until a wait.
     fn scalar_load<const N: usize>(
         &mut self,
@@ -188,6 +224,13 @@ impl Interpreter<'_> {
 
         self.waves[wave].km_in_flight.push_back(dst.to_vec());
         Ok(())
+    }
+}
+
+/// `a op b` over 64-bit words.
+fn scalar_op64(op: ScalarOp64, a: u64, b: u64) -> u64 {
+    match op {
+        ScalarOp64::OrB64 => a | b,
     }
 }
 
@@ -328,6 +371,32 @@ mod tests {
         // 6 differs from 7. `6 & 1` is zero, and the move behind it leaves SCC alone.
         assert_eq!(word(3), Ok(1));
         assert_eq!(word(6), Ok(2));
+    }
+
+    #[test]
+    fn a_64_bit_or_and_comparison_read_whole_pairs() {
+        let lines = [
+            "s_mov_b32 s2, 0",
+            "s_mov_b32 s3, 1",
+            "s_or_b64 s[4:5], s[2:3], 2",
+            "s_cselect_b32 s6, 1, 2",
+            "s_cmp_eq_u64 s[4:5], s[2:3]",
+            "s_cselect_b32 s7, 1, 2",
+            "s_or_b64 s[8:9], s[2:3], -1",
+        ];
+        let kernel = lower(&COPY.replace("v_lshlrev_b32_e32 v0, 2, v0", &lines.join("\n\t")));
+        let kernarg = kernarg();
+        let mut interp = interpreter(&kernel, &LAUNCH, &kernarg);
+        for instruction in &kernel.instructions.as_slice()[1..=lines.len()] {
+            interp.execute_scalar(WAVE, instruction).unwrap();
+        }
+        let registers = &interp.waves[WAVE].registers;
+        let word = |reg| registers.read_sgpr_word(&interp.arena, Sgpr(reg));
+
+        // s[2:3] holds 2^32: its OR with 2 is nonzero and differs from it.
+        assert_eq!([4, 5, 6, 7].map(word), [Ok(2), Ok(1), Ok(1), Ok(2)]);
+        // An inline -1 is 64 ones.
+        assert_eq!([8, 9].map(word), [Ok(u32::MAX), Ok(u32::MAX)]);
     }
 
     #[test]
