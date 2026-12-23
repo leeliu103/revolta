@@ -68,6 +68,7 @@ pub enum LaneMask {
 pub enum CmpOp {
     EqU32,
     NeU32,
+    LtF32,
     GtF32,
 }
 
@@ -76,7 +77,7 @@ impl CmpOp {
     pub fn is_f32(self) -> bool {
         match self {
             Self::EqU32 | Self::NeU32 => false,
-            Self::GtF32 => true,
+            Self::LtF32 | Self::GtF32 => true,
         }
     }
 }

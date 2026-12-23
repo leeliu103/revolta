@@ -174,6 +174,7 @@ fn lower_instruction(instruction: &Instruction) -> Result<LoweredInstr, &'static
             src1: bin_op_source(src1)
                 .ok_or("expected a VGPR, an SGPR or a constant second source")?,
         }),
+        ("v_cmp_lt_f32_e32", operands) => lower_cmp(ir::CmpOp::LtF32, operands),
         ("v_cmp_gt_f32_e32", operands) => lower_cmp(ir::CmpOp::GtF32, operands),
         ("v_cmp_eq_u32_e64", operands) => lower_cmp_e64(ir::CmpOp::EqU32, operands),
         ("v_cmp_ne_u32_e64", operands) => lower_cmp_e64(ir::CmpOp::NeU32, operands),
@@ -860,6 +861,14 @@ mod tests {
             src1: Vgpr(1),
         };
         assert_eq!(kernel.instructions.as_slice()[1], compare);
+
+        let kernel = lower(&with("v_cmp_lt_f32_e32 vcc_lo, 0x42aeac50, v1")).unwrap();
+        let less = Cmp {
+            op: ir::CmpOp::LtF32,
+            src0: Vop3Src::Inline(0x42ae_ac50),
+            src1: Vgpr(1),
+        };
+        assert_eq!(kernel.instructions.as_slice()[1], less);
 
         // The e32 form writes VCC and takes a VGPR as its second source.
         let opcode = || "v_cmp_gt_f32_e32".to_string();

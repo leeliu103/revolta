@@ -162,6 +162,7 @@ fn compare(
     Ok(match op {
         CmpOp::EqU32 => arena.bool_val(unsigned(arena)?.is_eq()),
         CmpOp::NeU32 => arena.bool_val(unsigned(arena)?.is_ne()),
+        CmpOp::LtF32 => arena.lt(F32, a, b),
         CmpOp::GtF32 => arena.gt(F32, a, b),
     })
 }
@@ -471,10 +472,11 @@ mod tests {
         registers.write_vgpr(3, Vgpr(1), x).unwrap();
         registers.write_vgpr(3, Vgpr(2), two).unwrap();
 
-        let mut greater = |src0, src1| {
-            let predicate = evaluate_cmp(&mut arena, &registers, 3, CmpOp::GtF32, src0, src1);
+        let mut compared = |op, src0, src1| {
+            let predicate = evaluate_cmp(&mut arena, &registers, 3, op, src0, src1);
             arena.display_expr(predicate.unwrap())
         };
+        let mut greater = |src0, src1| compared(CmpOp::GtF32, src0, src1);
         // -126 is 0xc2fc0000 as an f32.
         assert_eq!(
             greater(Vop3Src::Inline(0xc2fc_0000), Vgpr(1)),
@@ -482,6 +484,9 @@ mod tests {
         );
         assert_eq!(greater(Vop3Src::Vgpr(Vgpr(1)), Vgpr(2)), "(a[0] > 2)");
         assert_eq!(greater(Vop3Src::Inline(0x4080_0000), Vgpr(2)), "(4 > 2)");
+
+        let less = compared(CmpOp::LtF32, Vop3Src::Vgpr(Vgpr(2)), Vgpr(1));
+        assert_eq!(less, "(2 < a[0])");
     }
 
     #[test]
