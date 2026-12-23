@@ -127,7 +127,7 @@ pub(super) fn evaluate_fmac(
     Ok(arena.fma(F32, a, b, c))
 }
 
-/// `op src` in `lane`, the source read as a word.
+/// `op src` in `lane`, the source read as `op`'s operand type.
 pub(super) fn evaluate_unary_op(
     arena: &mut ExprArena,
     registers: &WaveRegisters,
@@ -135,11 +135,22 @@ pub(super) fn evaluate_unary_op(
     op: UnaryOp,
     src: Vop3Src,
 ) -> Result<ExprId, EvalError> {
-    let a = registers.read_src(arena, lane, src)?;
+    let a = match unary_operand_type(op) {
+        OperandType::Word => registers.read_src(arena, lane, src)?,
+        OperandType::F32 => registers.read_f32_src(arena, lane, src)?,
+    };
 
     Ok(match op {
         UnaryOp::Mov32 => a,
+        UnaryOp::Exp2F32 => arena.exp2(F32, a),
     })
+}
+
+fn unary_operand_type(op: UnaryOp) -> OperandType {
+    match op {
+        UnaryOp::Mov32 => OperandType::Word,
+        UnaryOp::Exp2F32 => OperandType::F32,
+    }
 }
 
 /// The destination and the value of one half of a dual instruction in `lane`.
@@ -396,6 +407,25 @@ mod tests {
         };
         assert_eq!(moved(Vop3Src::Vgpr(Vgpr(1))), "a[4]");
         assert_eq!(moved(Vop3Src::Inline(7)), "7");
+    }
+
+    #[test]
+    fn raises_two_to_a_float() {
+        let mut arena = ExprArena::new();
+        let name = arena.intern_string("a");
+        let element = arena.input_element(name, 4);
+        let mut registers = WaveRegisters::default();
+        registers.write_vgpr(3, Vgpr(1), element).unwrap();
+
+        let mut power = |src| {
+            let result = evaluate_unary_op(&mut arena, &registers, 3, UnaryOp::Exp2F32, src);
+            result.map(|value| arena.display_expr(value))
+        };
+        assert_eq!(power(Vop3Src::Vgpr(Vgpr(1))).unwrap(), "exp2(a[4])");
+        assert_eq!(power(Vop3Src::Inline(0x4040_0000)).unwrap(), "exp2(3)");
+
+        let nan = EvalError::InvalidFloatConstant(0x7fc0_0000);
+        assert_eq!(power(Vop3Src::Inline(0x7fc0_0000)), Err(nan));
     }
 
     #[test]

@@ -160,6 +160,8 @@ pub enum BinOp {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UnaryOp {
     Mov32,
+    /// `2^src`.
+    Exp2F32,
 }
 
 /// A VOP3 operation of three sources, which reads them as words. Shift counts use their low
