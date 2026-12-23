@@ -9,7 +9,8 @@ use revolta_expr::SymbolicOutputs;
 use revolta_graph::{GraphConclusion, GraphReport, check_graph};
 use revolta_rdna4_analysis::frontend::parse::parse_kernel;
 use revolta_rdna4_analysis::{
-    AnalysisError, AnalysisResult, ArrayDef, ArrayKind, Terminal, WorkgroupLaunch, analyze,
+    AnalysisError, AnalysisResult, ArrayDef, ArrayKind, OutputType, Terminal, WorkgroupLaunch,
+    analyze,
 };
 
 /// The source text of the RDNA 4 test kernel `tests/rdna4/<name>.s`.
@@ -267,4 +268,23 @@ fn expect_file(path: &Path, actual: &str) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+pub const GEMM_A_BASE: u64 = 0x10000;
+pub const GEMM_B_BASE: u64 = 0x20000;
+pub const GEMM_C_BASE: u64 = 0x30000;
+
+/// A, B and C at the test addresses, sized for an M x K by K x N matrix product.
+pub fn gemm_arrays([m, n, k]: [u64; 3]) -> [ArrayDef; 3] {
+    [
+        ("A", GEMM_A_BASE, m * k, ArrayKind::Input),
+        ("B", GEMM_B_BASE, k * n, ArrayKind::Input),
+        ("C", GEMM_C_BASE, m * n, ArrayKind::Output(OutputType::F32)),
+    ]
+    .map(|(name, base, len, kind)| ArrayDef {
+        name: name.into(),
+        base,
+        len,
+        kind,
+    })
 }

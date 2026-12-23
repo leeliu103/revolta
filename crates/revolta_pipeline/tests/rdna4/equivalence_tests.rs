@@ -9,10 +9,84 @@ use revolta_rdna4_analysis::{ArrayDef, ArrayKind};
 
 use crate::common;
 
-use common::rdna4::{check_rdna4, rdna4_fixture};
+use common::rdna4::{
+    GEMM_A_BASE as A_BASE, GEMM_B_BASE as B_BASE, GEMM_C_BASE as C_BASE, check_rdna4, gemm_arrays,
+    rdna4_fixture,
+};
+const MATMUL_SPEC: &str =
+    include_str!("../../../backend/revolta_equivalence/tests/specs/matmul.spec");
 
 const INPUT_BASE: u64 = 0x10000;
 const OUTPUT_BASE: u64 = 0x20000;
+
+/// Kernel `kernel_name` of `source` (the fixture `file`) against `spec`'s `C = A @ B` at dims
+/// `[M, N, K]`, once its run verified.
+fn check_gemm(
+    file: &str,
+    source: &str,
+    kernel_name: &str,
+    workitems: u32,
+    dims: [u64; 3],
+    kernarg: &[u8],
+    spec: &str,
+) -> Result<CanonicalCoverage, CanonicalCheckError> {
+    let [m, n, k] = dims;
+    let arrays = gemm_arrays(dims);
+    let actual =
+        check_rdna4(file, source, kernel_name, workitems, kernarg, &arrays).verified_outputs();
+
+    // Derive the reference from the specification, independently of the kernel execution.
+    let dims = HashMap::from([("M".into(), m), ("N".into(), n), ("K".into(), k)]);
+    let reference = revolta_spec::extract_expressions_from_spec(spec, &dims)
+        .unwrap()
+        .lower()
+        .unwrap();
+
+    check_equivalence(
+        &reference,
+        &actual,
+        &["C".into()],
+        &EquivCheckOptions::default(),
+    )
+}
+
+fn check_matmul(input_bases: [u64; 2]) -> Result<CanonicalCoverage, CanonicalCheckError> {
+    let kernarg = [input_bases[0], input_bases[1], C_BASE]
+        .map(u64::to_le_bytes)
+        .concat();
+    check_gemm(
+        "success/matmul.s",
+        rdna4_fixture!("success/matmul"),
+        "matmul",
+        64,
+        [8, 8, 8],
+        &kernarg,
+        MATMUL_SPEC,
+    )
+}
+
+// Test that every output of the compiled matmul agrees with C = A @ B.
+#[test]
+fn rdna4_matmul_matches_its_specification() {
+    assert_eq!(
+        check_matmul([A_BASE, B_BASE]).unwrap(),
+        CanonicalCoverage::Full { total: 64 }
+    );
+}
+
+// Test that swapping the input pointers is refuted, even though the output indices match.
+#[test]
+fn rdna4_matmul_with_swapped_input_arguments_is_refuted() {
+    // Keep the array names fixed: this invocation computes B @ A instead of A @ B.
+    let verdict = check_matmul([B_BASE, A_BASE]);
+    assert!(
+        matches!(
+            &verdict,
+            Err(CanonicalCheckError::Refuted { refuted, .. }) if !refuted.is_empty()
+        ),
+        "expected a confirmed difference, got {verdict:?}"
+    );
+}
 
 fn check_softmax(workitems: u32, dims: [u64; 2]) -> Result<CanonicalCoverage, CanonicalCheckError> {
     // Run the compiled kernel, which normalizes groups of sixteen, at this workgroup size.
