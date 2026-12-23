@@ -277,6 +277,14 @@ pub enum BinOp {
     MaxI32,
     MinU32,
     MaxU32,
+    /// The low word of the product of the sources' low 24 bits, zero-extended.
+    MulU32U24,
+    /// The high word of that product.
+    MulHiU32U24,
+    /// The low word of the product of the sources' low 24 bits, sign-extended.
+    MulI32I24,
+    /// The high word of that product.
+    MulHiI32I24,
     AddF32,
     /// `src0 - src1`.
     SubF32,
@@ -307,6 +315,10 @@ pub enum UnaryOp {
 pub enum TernaryOp {
     /// `(src0 + src1) << src2`.
     AddLShl32,
+    /// The low word of `MulU32U24`'s product plus `src2`.
+    MadU32U24,
+    /// The low word of `MulI32I24`'s product plus `src2`.
+    MadI32I24,
 }
 
 /// A 32-bit vector add or subtract with a carry (or borrow) out, and for `Addc`, `Subb` and

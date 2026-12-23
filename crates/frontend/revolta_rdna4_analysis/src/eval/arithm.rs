@@ -36,7 +36,11 @@ fn operand_type(op: BinOp) -> OperandType {
         | BinOp::MinI32
         | BinOp::MaxI32
         | BinOp::MinU32
-        | BinOp::MaxU32 => OperandType::Word,
+        | BinOp::MaxU32
+        | BinOp::MulU32U24
+        | BinOp::MulHiU32U24
+        | BinOp::MulI32I24
+        | BinOp::MulHiI32I24 => OperandType::Word,
         BinOp::AddF32 | BinOp::SubF32 | BinOp::MulF32 | BinOp::MaxF32 => OperandType::F32,
     }
 }
@@ -94,6 +98,18 @@ pub(super) fn evaluate_bin_op(
         })?,
         BinOp::MinU32 => arena.min(U32, a, b),
         BinOp::MaxU32 => arena.max(U32, a, b),
+        BinOp::MulU32U24 => {
+            fold_concrete_words(arena, lane, [a, b], |[a, b]| mul_u24(a, b) as u32)?
+        }
+        BinOp::MulHiU32U24 => {
+            fold_concrete_words(arena, lane, [a, b], |[a, b]| (mul_u24(a, b) >> 32) as u32)?
+        }
+        BinOp::MulI32I24 => {
+            fold_concrete_words(arena, lane, [a, b], |[a, b]| mul_i24(a, b) as u32)?
+        }
+        BinOp::MulHiI32I24 => {
+            fold_concrete_words(arena, lane, [a, b], |[a, b]| (mul_i24(a, b) >> 32) as u32)?
+        }
         BinOp::AddF32 => arena.add(F32, a, b),
         BinOp::SubF32 => arena.sub(F32, a, b),
         BinOp::MulF32 => arena.mul(F32, a, b),
@@ -417,6 +433,12 @@ pub(super) fn evaluate_ternary_op(
             let sum = low_word(arena, sum);
             shl32(arena, sum, c)
         }
+        TernaryOp::MadU32U24 => fold_concrete_words(arena, lane, [a, b, c], |[a, b, c]| {
+            (mul_u24(a, b) as u32).wrapping_add(c)
+        })?,
+        TernaryOp::MadI32I24 => fold_concrete_words(arena, lane, [a, b, c], |[a, b, c]| {
+            (mul_i24(a, b) as u32).wrapping_add(c)
+        })?,
     })
 }
 
@@ -442,6 +464,15 @@ fn fold_concrete_words<const N: usize>(
 ) -> Result<ExprId, EvalError> {
     let words = concrete_words(arena, lane, values)?;
     Ok(arena.int(i64::from(op(words))))
+}
+
+fn mul_u24(a: u32, b: u32) -> u64 {
+    u64::from(a & 0xff_ffff) * u64::from(b & 0xff_ffff)
+}
+
+fn mul_i24(a: u32, b: u32) -> i64 {
+    let sext24 = |word: u32| ((word << 8) as i32) >> 8;
+    i64::from(sext24(a)) * i64::from(sext24(b))
 }
 
 /// A concrete real truncated toward zero and clamped to the u32 range; `None` when symbolic.
@@ -957,20 +988,59 @@ mod tests {
         assert_eq!(convert(UnaryOp::CvtU32F32, 2), symbolic);
     }
 
+    /// `op` of three constant sources in one lane.
+    fn ternary_op(arena: &mut ExprArena, op: TernaryOp, srcs: [u32; 3]) -> Option<i64> {
+        let registers = WaveRegisters::default();
+        let srcs = srcs.map(Vop3Src::Inline);
+        let result = evaluate_ternary_op(arena, &registers, 3, op, srcs).unwrap();
+        arena.as_int_const(result)
+    }
+
     #[test]
     fn adds_then_shifts_left() {
         let mut arena = ExprArena::new();
-        let registers = WaveRegisters::default();
-        let mut add_lshl = |a, b, count| {
-            let srcs = [a, b, count].map(Vop3Src::Inline);
-            let result =
-                evaluate_ternary_op(&mut arena, &registers, 3, TernaryOp::AddLShl32, srcs).unwrap();
-            arena.as_int_const(result)
-        };
+        let mut add_lshl =
+            |a, b, count| ternary_op(&mut arena, TernaryOp::AddLShl32, [a, b, count]);
 
         assert_eq!(add_lshl(3, 4, 2), Some(28));
         assert_eq!(add_lshl(3, 4, 34), Some(28));
         assert_eq!(add_lshl(0xffff_ffff, 5, 2), Some(16));
+    }
+
+    #[test]
+    fn multiplies_the_low_24_bits_as_unsigned_or_signed() {
+        let mut arena = ExprArena::new();
+        let mut product = |op, a, b| word_op(&mut arena, op, a, b);
+
+        // A source's high byte is not read; 0xffffff squared is 0xfffffe000001.
+        assert_eq!(product(BinOp::MulU32U24, 0xff00_0003, 5), Some(15));
+        let square = product(BinOp::MulU32U24, 0xff_ffff, 0xff_ffff);
+        assert_eq!(square, Some(0xfe00_0001));
+        let high = product(BinOp::MulHiU32U24, 0xff_ffff, 0xff_ffff);
+        assert_eq!(high, Some(0xffff));
+
+        // As a signed 24-bit word 0xffffff is -1 and 0x800000 is -2^23, whose square is 2^46.
+        assert_eq!(product(BinOp::MulI32I24, 0xff_ffff, 5), Some(0xffff_fffb));
+        assert_eq!(product(BinOp::MulHiI32I24, 0xff_ffff, 5), Some(0xffff_ffff));
+        assert_eq!(product(BinOp::MulI32I24, 0x80_0000, 0x80_0000), Some(0));
+        let high = product(BinOp::MulHiI32I24, 0x80_0000, 0x80_0000);
+        assert_eq!(high, Some(0x4000));
+    }
+
+    #[test]
+    fn multiplies_24_bit_words_then_adds_and_wraps() {
+        let mut arena = ExprArena::new();
+        let mut mad = |op, srcs| ternary_op(&mut arena, op, srcs);
+
+        assert_eq!(mad(TernaryOp::MadU32U24, [0xff00_0003, 5, 7]), Some(22));
+        let wrapped = mad(TernaryOp::MadU32U24, [0xff_ffff, 0xff_ffff, 0x0200_0000]);
+        assert_eq!(wrapped, Some(1));
+
+        assert_eq!(mad(TernaryOp::MadI32I24, [0xff_ffff, 5, 7]), Some(2));
+        assert_eq!(
+            mad(TernaryOp::MadI32I24, [0xff_ffff, 5, 3]),
+            Some(0xffff_fffe)
+        );
     }
 
     #[test]

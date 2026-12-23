@@ -209,6 +209,10 @@ fn lower_instruction(
         ("v_max_i32_e32", operands) => lower_bin_op(ir::BinOp::MaxI32, operands),
         ("v_min_u32_e32", operands) => lower_bin_op(ir::BinOp::MinU32, operands),
         ("v_max_u32_e32", operands) => lower_bin_op(ir::BinOp::MaxU32, operands),
+        ("v_mul_u32_u24_e32", operands) => lower_bin_op(ir::BinOp::MulU32U24, operands),
+        ("v_mul_hi_u32_u24_e32", operands) => lower_bin_op(ir::BinOp::MulHiU32U24, operands),
+        ("v_mul_i32_i24_e32", operands) => lower_bin_op(ir::BinOp::MulI32I24, operands),
+        ("v_mul_hi_i32_i24_e32", operands) => lower_bin_op(ir::BinOp::MulHiI32I24, operands),
         ("v_add_f32_e32", operands) => lower_bin_op(ir::BinOp::AddF32, operands),
         ("v_sub_f32_e32", operands) => lower_bin_op(ir::BinOp::SubF32, operands),
         ("v_mul_f32_e32", operands) => lower_bin_op(ir::BinOp::MulF32, operands),
@@ -249,6 +253,8 @@ fn lower_instruction(
         ("v_exp_f32_e32", operands) => lower_unary_op(ir::UnaryOp::Exp2F32, operands),
         ("v_rcp_f32_e32", operands) => lower_unary_op(ir::UnaryOp::RcpF32, operands),
         ("v_add_lshl_u32", operands) => lower_ternary_op(ir::TernaryOp::AddLShl32, operands),
+        ("v_mad_u32_u24", operands) => lower_ternary_op(ir::TernaryOp::MadU32U24, operands),
+        ("v_mad_i32_i24", operands) => lower_ternary_op(ir::TernaryOp::MadI32I24, operands),
         (
             opcode @ ("v_add_co_u32"
             | "v_sub_co_u32"
