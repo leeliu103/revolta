@@ -197,6 +197,7 @@ pub enum UnaryOp {
     CvtU32F32,
     /// `2^src`.
     Exp2F32,
+    RcpF32,
 }
 
 /// A VOP3 operation of three sources, which reads them as words. Shift counts use their low

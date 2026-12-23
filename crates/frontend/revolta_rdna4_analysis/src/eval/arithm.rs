@@ -308,13 +308,16 @@ pub(super) fn evaluate_unary_op(
             arena.int(i64::from(truncated))
         }
         UnaryOp::Exp2F32 => arena.exp2(F32, a),
+        UnaryOp::RcpF32 => arena.rcp(F32, a),
     })
 }
 
 fn unary_operand_type(op: UnaryOp) -> OperandType {
     match op {
         UnaryOp::Mov32 | UnaryOp::CvtF32I32 | UnaryOp::CvtF32U32 => OperandType::Word,
-        UnaryOp::CvtI32F32 | UnaryOp::CvtU32F32 | UnaryOp::Exp2F32 => OperandType::F32,
+        UnaryOp::CvtI32F32 | UnaryOp::CvtU32F32 | UnaryOp::Exp2F32 | UnaryOp::RcpF32 => {
+            OperandType::F32
+        }
     }
 }
 
@@ -757,6 +760,22 @@ mod tests {
 
         let nan = EvalError::InvalidFloatConstant(0x7fc0_0000);
         assert_eq!(power(Vop3Src::Inline(0x7fc0_0000)), Err(nan));
+    }
+
+    #[test]
+    fn takes_the_reciprocal_of_a_float() {
+        let mut arena = ExprArena::new();
+        let name = arena.intern_string("a");
+        let element = arena.input_element(name, 4);
+        let mut registers = WaveRegisters::default();
+        registers.write_vgpr(3, Vgpr(1), element).unwrap();
+
+        let mut reciprocal = |src| {
+            let result = evaluate_unary_op(&mut arena, &registers, 3, UnaryOp::RcpF32, src);
+            arena.display_expr(result.unwrap())
+        };
+        assert_eq!(reciprocal(Vop3Src::Vgpr(Vgpr(1))), "rcp(a[4])");
+        assert_eq!(reciprocal(Vop3Src::Inline(0x4080_0000)), "rcp(4)");
     }
 
     #[test]
