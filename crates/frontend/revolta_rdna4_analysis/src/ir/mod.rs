@@ -46,13 +46,21 @@ pub enum ScalarSrc {
     Const(u32),
 }
 
-/// A 32-bit scalar ALU operation of two sources over words. Each also writes SCC, which is
-/// not modeled: no supported instruction reads it.
+/// A 32-bit scalar ALU operation of two sources over words, with its effect on SCC.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScalarOp32 {
+    /// SCC is whether the result is nonzero, as for `LShrB32`.
     AndB32,
     /// The logical `src0 >> src1`, using the count's low five bits.
     LShrB32,
+    /// `SCC ? src0 : src1`; SCC is unchanged.
+    CSelectB32,
+}
+
+/// A scalar comparison of two words, which writes SCC.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScalarCmpOp {
+    LgU32,
 }
 
 /// A lane mask that selects or receives one bit per lane of a 32-lane wave: VCC's low half or
@@ -322,6 +330,11 @@ pub enum LoweredInstr {
         src0: ScalarSrc,
         src1: ScalarSrc,
     },
+    ScalarCmp {
+        op: ScalarCmpOp,
+        src0: ScalarSrc,
+        src1: ScalarSrc,
+    },
     /// Copy the lowest active lane's value into an SGPR. Every lane of a wave is active, so
     /// that lane is lane 0.
     ReadFirstLane {
@@ -470,6 +483,7 @@ impl LoweredInstr {
             Self::ScalarLoad { .. } => "s_load",
             Self::MovScalar32 { .. } => "s_mov_b32",
             Self::ScalarOp32 { .. } => "scalar op",
+            Self::ScalarCmp { .. } => "s_cmp",
             Self::ReadFirstLane { .. } => "v_readfirstlane_b32",
             Self::BinOp { .. } => "vector op",
             Self::UnaryOp { .. } => "vector op (1 source)",

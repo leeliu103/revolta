@@ -10,6 +10,7 @@ pub enum EvalError {
     UninitializedSgpr(Sgpr),
     UninitializedVgpr { lane: usize, reg: Vgpr },
     UninitializedVcc { lane: usize },
+    UninitializedScc,
     SymbolicWord { lane: usize },
     SymbolicSgpr(Sgpr),
     InvalidFloatVgpr { lane: usize, reg: Vgpr },
@@ -43,6 +44,7 @@ impl fmt::Display for EvalError {
                 write!(f, "uninitialized vector register v{} in lane {lane}", reg.0)
             }
             Self::UninitializedVcc { lane } => write!(f, "uninitialized VCC bit in lane {lane}"),
+            Self::UninitializedScc => write!(f, "uninitialized SCC"),
             Self::SymbolicWord { lane } => {
                 write!(
                     f,

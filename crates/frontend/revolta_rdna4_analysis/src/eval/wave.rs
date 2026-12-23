@@ -94,6 +94,7 @@ enum ScalarValue {
 #[derive(Debug)]
 pub(crate) struct WaveRegisters {
     scalar: [ScalarValue; SGPRS],
+    scc: Option<bool>, // The scalar condition code, once an instruction writes it.
     vector: Vec<LaneRegisters>,
 }
 
@@ -112,6 +113,7 @@ impl Default for WaveRegisters {
         };
         Self {
             scalar: std::array::from_fn(|_| ScalarValue::Word(RegValue::Uninitialized)),
+            scc: None,
             vector: vec![lane; LANES],
         }
     }
@@ -194,6 +196,14 @@ impl WaveRegisters {
                 .ok_or(EvalError::InvalidAddressRegister(reg))?;
         }
         Ok(u64::from(words[0]) | (u64::from(words[1]) << 32))
+    }
+
+    pub fn read_scc(&self) -> Result<bool, EvalError> {
+        self.scc.ok_or(EvalError::UninitializedScc)
+    }
+
+    pub fn write_scc(&mut self, scc: bool) {
+        self.scc = Some(scc);
     }
 
     /// Read a lane's vector register, rejecting an unwritten register or a pending load's

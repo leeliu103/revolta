@@ -1,8 +1,8 @@
 //! Scalar instructions (memory and waits) for a wave, as another `impl Interpreter`.
 
-use crate::ir::{LoweredInstr, ScalarLoadDst, ScalarOp32, ScalarSrc, Sgpr};
+use crate::ir::{LoweredInstr, ScalarCmpOp, ScalarLoadDst, ScalarOp32, ScalarSrc, Sgpr};
 
-use super::wave::WaveId;
+use super::wave::{WaveId, WaveRegisters};
 use super::{EvalError, Interpreter};
 
 /// Read-only kernel argument bytes at a concrete device address.
@@ -70,8 +70,17 @@ impl Interpreter<'_> {
             } => {
                 let a = self.read_scalar_word(wave, *src0)?;
                 let b = self.read_scalar_word(wave, *src1)?;
-                let value = self.arena.int(i64::from(scalar_op32(*op, a, b)));
-                self.waves[wave].registers.write_sgpr(*dst, value)
+                let (value, scc) = scalar_op32(&self.waves[wave].registers, *op, a, b)?;
+                self.write_scalar_word(wave, *dst, value, scc)
+            }
+            LoweredInstr::ScalarCmp { op, src0, src1 } => {
+                let a = self.read_scalar_word(wave, *src0)?;
+                let b = self.read_scalar_word(wave, *src1)?;
+                let scc = match op {
+                    ScalarCmpOp::LgU32 => a != b,
+                };
+                self.waves[wave].registers.write_scc(scc);
+                Ok(())
             }
             LoweredInstr::ReadFirstLane { dst, src } => {
                 // Every lane of a wave is active, so the lowest active lane is lane 0.
@@ -120,6 +129,23 @@ impl Interpreter<'_> {
         }
     }
 
+    /// Write `value` to `dst`, and `scc` to SCC unless the operation leaves it unchanged.
+    fn write_scalar_word(
+        &mut self,
+        wave: WaveId,
+        dst: Sgpr,
+        value: u32,
+        scc: Option<bool>,
+    ) -> Result<(), EvalError> {
+        let value = self.arena.int(i64::from(value));
+        let registers = &mut self.waves[wave].registers;
+        registers.write_sgpr(dst, value)?;
+        if let Some(scc) = scc {
+            registers.write_scc(scc);
+        }
+        Ok(())
+    }
+
     /// Load `N` words from kernel arguments or global inputs into `dst`, pending until a wait.
     fn scalar_load<const N: usize>(
         &mut self,
@@ -165,12 +191,19 @@ impl Interpreter<'_> {
     }
 }
 
-/// `a op b`.
-fn scalar_op32(op: ScalarOp32, a: u32, b: u32) -> u32 {
-    match op {
-        ScalarOp32::AndB32 => a & b,
-        ScalarOp32::LShrB32 => a >> (b & 31),
-    }
+/// `a op b` and the SCC it writes, `None` when the operation leaves SCC unchanged.
+fn scalar_op32(
+    registers: &WaveRegisters,
+    op: ScalarOp32,
+    a: u32,
+    b: u32,
+) -> Result<(u32, Option<bool>), EvalError> {
+    let scc_if_nonzero = |value: u32| (value, Some(value != 0));
+    Ok(match op {
+        ScalarOp32::AndB32 => scc_if_nonzero(a & b),
+        ScalarOp32::LShrB32 => scc_if_nonzero(a >> (b & 31)),
+        ScalarOp32::CSelectB32 => (if registers.read_scc()? { a } else { b }, None),
+    })
 }
 
 #[cfg(test)]
@@ -213,13 +246,45 @@ mod tests {
     }
 
     #[test]
-    fn computes_scalar_words() {
-        assert_eq!(scalar_op32(ScalarOp32::AndB32, 0x0005_0003, 0xffff), 3);
-        assert_eq!(scalar_op32(ScalarOp32::LShrB32, 0x0005_0003, 16), 5);
+    fn computes_scalar_words_and_scc() {
+        let registers = WaveRegisters::default();
+        let compute = |op, a, b| scalar_op32(&registers, op, a, b);
+        let and = |a, b| compute(ScalarOp32::AndB32, a, b);
+        assert_eq!(and(0x0005_0003, 0xffff), Ok((3, Some(true))));
+        assert_eq!(and(0x0005_0000, 0xffff), Ok((0, Some(false))));
 
+        let shift = |a, b| compute(ScalarOp32::LShrB32, a, b);
+        assert_eq!(shift(0x0005_0003, 16), Ok((5, Some(true))));
         // A shift uses its count's low five bits: 33 shifts by one.
-        let shifted = scalar_op32(ScalarOp32::LShrB32, 0x8000_0000, 33);
-        assert_eq!(shifted, 0x4000_0000);
+        assert_eq!(shift(0x8000_0000, 33), Ok((0x4000_0000, Some(true))));
+
+        // No instruction has written the SCC a select reads.
+        let select = compute(ScalarOp32::CSelectB32, 1, 2);
+        assert_eq!(select, Err(EvalError::UninitializedScc));
+    }
+
+    #[test]
+    fn a_select_reads_the_scc_of_the_last_instruction_that_wrote_it() {
+        let lines = [
+            "s_mov_b32 s2, 6",
+            "s_cmp_lg_u32 s2, 7",
+            "s_cselect_b32 s3, 1, 2",
+            "s_and_b32 s4, s2, 1",
+            "s_mov_b32 s5, 9",
+            "s_cselect_b32 s6, 1, 2",
+        ];
+        let kernel = lower(&COPY.replace("v_lshlrev_b32_e32 v0, 2, v0", &lines.join("\n\t")));
+        let kernarg = kernarg();
+        let mut interp = interpreter(&kernel, &LAUNCH, &kernarg);
+        for instruction in &kernel.instructions.as_slice()[1..=lines.len()] {
+            interp.execute_scalar(WAVE, instruction).unwrap();
+        }
+        let registers = &interp.waves[WAVE].registers;
+        let word = |reg| registers.read_sgpr_word(&interp.arena, Sgpr(reg));
+
+        // 6 differs from 7. `6 & 1` is zero, and the move behind it leaves SCC alone.
+        assert_eq!(word(3), Ok(1));
+        assert_eq!(word(6), Ok(2));
     }
 
     #[test]

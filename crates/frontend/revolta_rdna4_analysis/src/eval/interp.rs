@@ -150,6 +150,7 @@ impl<'a> Interpreter<'a> {
             }
             LoweredInstr::MovScalar32 { .. }
             | LoweredInstr::ScalarOp32 { .. }
+            | LoweredInstr::ScalarCmp { .. }
             | LoweredInstr::ReadFirstLane { .. }
             | LoweredInstr::GlobalInv
             | LoweredInstr::WaitCnt { .. }
@@ -235,6 +236,7 @@ impl<'a> Interpreter<'a> {
             }
             LoweredInstr::MovScalar32 { .. }
             | LoweredInstr::ScalarOp32 { .. }
+            | LoweredInstr::ScalarCmp { .. }
             | LoweredInstr::ReadFirstLane { .. }
             | LoweredInstr::GlobalInv
             | LoweredInstr::DsStore { .. }

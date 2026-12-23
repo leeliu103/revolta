@@ -7,8 +7,8 @@ use id_collections::IdVec;
 use crate::frontend::ast::{Instruction, Kernel, Operand, RegFile};
 use crate::ir::{
     self, BufferAddress, BufferImmOffset, DsLoadDst, DsStoreData, DualHalf, GlobalAddress,
-    GlobalLoadDst, GlobalStoreSrc, LaneMask, LoweredInstr, LoweredKernel, ScalarLoadDst, ScalarSrc,
-    Sgpr, Vgpr, Vop3Src,
+    GlobalLoadDst, GlobalStoreSrc, LaneMask, LoweredInstr, LoweredKernel, ScalarCmpOp,
+    ScalarLoadDst, ScalarSrc, Sgpr, Vgpr, Vop3Src,
 };
 
 #[derive(Debug, PartialEq, Eq)]
@@ -162,6 +162,8 @@ fn lower_instruction(instruction: &Instruction) -> Result<LoweredInstr, &'static
         }),
         ("s_and_b32", operands) => lower_scalar_op32(ir::ScalarOp32::AndB32, operands),
         ("s_lshr_b32", operands) => lower_scalar_op32(ir::ScalarOp32::LShrB32, operands),
+        ("s_cselect_b32", operands) => lower_scalar_op32(ir::ScalarOp32::CSelectB32, operands),
+        ("s_cmp_lg_u32", operands) => lower_scalar_cmp(ir::ScalarCmpOp::LgU32, operands),
         ("v_readfirstlane_b32", [dst, src]) => Ok(ReadFirstLane {
             dst: sgpr(dst).ok_or("expected one destination SGPR")?,
             src: vgpr(src).ok_or("expected one source VGPR")?,
@@ -368,7 +370,15 @@ fn lower_scalar_op32(
     })
 }
 
-/// A SOP2 encoding holds at most one 32-bit literal.
+fn lower_scalar_cmp(op: ScalarCmpOp, operands: &[Operand]) -> Result<LoweredInstr, &'static str> {
+    let [src0, src1] = operands else {
+        return Err("unsupported operand count");
+    };
+    let (src0, src1) = scalar_sources(src0, src1)?;
+    Ok(LoweredInstr::ScalarCmp { op, src0, src1 })
+}
+
+/// A SOP2 or SOPC encoding holds at most one 32-bit literal.
 fn scalar_sources(src0: &Operand, src1: &Operand) -> Result<(ScalarSrc, ScalarSrc), &'static str> {
     let src0 = scalar_source(src0).ok_or("expected an SGPR or a 32-bit constant first source")?;
     let src1 = scalar_source(src1).ok_or("expected an SGPR or a 32-bit constant second source")?;
@@ -1231,6 +1241,32 @@ mod tests {
         let reason = "expected at most one 32-bit literal";
         assert_eq!(literals, (1, "s_and_b32".into(), reason));
         assert!(lower(&with("s_lshr_b32 s2, 0x80000000, 33")).is_ok());
+    }
+
+    #[test]
+    fn lowers_a_scalar_comparison_and_a_select_on_scc() {
+        let with = |line: &str| COPY.replace("v_lshlrev_b32_e32 v0, 2, v0", line);
+        let lowered = |line: &str| lower(&with(line)).unwrap().instructions.as_slice()[1].clone();
+
+        let compare = ScalarCmp {
+            op: ir::ScalarCmpOp::LgU32,
+            src0: ScalarSrc::Sgpr(Sgpr(3)),
+            src1: ScalarSrc::Const(0),
+        };
+        assert_eq!(lowered("s_cmp_lg_u32 s3, 0"), compare);
+
+        let select = ScalarOp32 {
+            op: ir::ScalarOp32::CSelectB32,
+            dst: Sgpr(2),
+            src0: ScalarSrc::Const(u32::MAX),
+            src1: ScalarSrc::Const(0),
+        };
+        assert_eq!(lowered("s_cselect_b32 s2, -1, 0"), select);
+
+        // A comparison has no destination.
+        let with_dst = instruction_error(&with("s_cmp_lg_u32 s2, s3, 0"));
+        let count = "unsupported operand count";
+        assert_eq!(with_dst, (1, "s_cmp_lg_u32".into(), count));
     }
 
     #[test]
