@@ -191,7 +191,8 @@ impl Interpreter<'_> {
             LoweredInstr::BarrierSignal
             | LoweredInstr::Clause
             | LoweredInstr::DelayAlu
-            | LoweredInstr::WaitAlu => Ok(()),
+            | LoweredInstr::WaitAlu
+            | LoweredInstr::Nop => Ok(()),
             _ => Err(EvalError::UnsupportedInstruction),
         }
     }

@@ -169,7 +169,8 @@ impl<'a> Interpreter<'a> {
             | LoweredInstr::BarrierSignal
             | LoweredInstr::Clause
             | LoweredInstr::DelayAlu
-            | LoweredInstr::WaitAlu => self.execute_scalar(wave, instruction)?,
+            | LoweredInstr::WaitAlu
+            | LoweredInstr::Nop => self.execute_scalar(wave, instruction)?,
             LoweredInstr::DsStore { .. }
             | LoweredInstr::DsLoad { .. }
             | LoweredInstr::DsBPermute { .. } => {
@@ -276,6 +277,7 @@ impl<'a> Interpreter<'a> {
             | LoweredInstr::Clause
             | LoweredInstr::DelayAlu
             | LoweredInstr::WaitAlu
+            | LoweredInstr::Nop
             | LoweredInstr::EndPgm => Err(EvalError::UnsupportedInstruction),
         }
     }
@@ -884,7 +886,7 @@ mod tests {
     }
 
     #[test]
-    fn a_hint_or_an_alu_wait_changes_no_output() {
+    fn a_hint_or_a_delay_changes_no_output() {
         let load = "global_load_b32 v1, v0, s[0:1]";
         let hinted = |hint: &str| COPY.replace(load, &format!("{hint}\n\t{load}"));
         let delay = "s_delay_alu instid0(VALU_DEP_1) | instskip(NEXT) | instid1(VALU_DEP_1)";
@@ -896,6 +898,7 @@ mod tests {
         assert_eq!(run_kernel(&hinted(delay), 64), run_kernel(COPY, 64));
         let wait = "s_wait_alu depctr_sa_sdst(0)";
         assert_eq!(run_kernel(&hinted(wait), 64), run_kernel(COPY, 64));
+        assert_eq!(run_kernel(&hinted("s_nop 0"), 64), run_kernel(COPY, 64));
     }
 
     #[test]

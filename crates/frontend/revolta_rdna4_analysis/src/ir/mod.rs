@@ -678,6 +678,8 @@ pub enum LoweredInstr {
     DelayAlu,
     /// `s_wait_alu` waits out a hazard, which execution does not model.
     WaitAlu,
+    /// `s_nop` delays the next instruction, which execution does not model.
+    Nop,
     EndPgm,
 }
 
@@ -720,6 +722,7 @@ impl LoweredInstr {
             Self::Clause => "s_clause",
             Self::DelayAlu => "s_delay_alu",
             Self::WaitAlu => "s_wait_alu",
+            Self::Nop => "s_nop",
             Self::EndPgm => "s_endpgm",
         }
     }
