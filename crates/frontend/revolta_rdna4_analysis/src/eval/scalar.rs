@@ -92,8 +92,20 @@ impl Interpreter<'_> {
             LoweredInstr::ScalarCmp { op, src0, src1 } => {
                 let a = self.read_scalar_word(wave, *src0)?;
                 let b = self.read_scalar_word(wave, *src1)?;
+                let (signed_a, signed_b) = (a as i32, b as i32);
                 let scc = match op {
-                    ScalarCmpOp::LgU32 => a != b,
+                    ScalarCmpOp::LtI32 => signed_a < signed_b,
+                    ScalarCmpOp::EqI32 | ScalarCmpOp::EqU32 => a == b,
+                    ScalarCmpOp::LeI32 => signed_a <= signed_b,
+                    ScalarCmpOp::GtI32 => signed_a > signed_b,
+                    ScalarCmpOp::LgI32 | ScalarCmpOp::LgU32 => a != b,
+                    ScalarCmpOp::GeI32 => signed_a >= signed_b,
+                    ScalarCmpOp::LtU32 => a < b,
+                    ScalarCmpOp::LeU32 => a <= b,
+                    ScalarCmpOp::GtU32 => a > b,
+                    ScalarCmpOp::GeU32 => a >= b,
+                    ScalarCmpOp::BitCmp0B32 => (a >> (b & 31)) & 1 == 0,
+                    ScalarCmpOp::BitCmp1B32 => (a >> (b & 31)) & 1 == 1,
                 };
                 self.waves[wave].registers.write_scc(scc);
                 Ok(())
@@ -458,6 +470,52 @@ mod tests {
         // 6 differs from 7. `6 & 1` is zero, and the move behind it leaves SCC alone.
         assert_eq!(word(3), Ok(1));
         assert_eq!(word(6), Ok(2));
+    }
+
+    #[test]
+    fn compares_signed_and_unsigned_words_and_single_bits() {
+        // s2 holds -1, below 1 as a signed word and above it as an unsigned one; s3 holds 1.
+        let comparisons = [
+            ("s_cmp_lt_i32 s2, s3", 1),
+            ("s_cmp_eq_i32 s2, s3", 0),
+            ("s_cmp_le_i32 s2, s3", 1),
+            ("s_cmp_gt_i32 s2, s3", 0),
+            ("s_cmp_lg_i32 s2, s3", 1),
+            ("s_cmp_ge_i32 s2, s3", 0),
+            ("s_cmp_lt_u32 s2, s3", 0),
+            ("s_cmp_eq_u32 s2, s3", 0),
+            ("s_cmp_le_u32 s2, s3", 0),
+            ("s_cmp_gt_u32 s2, s3", 1),
+            ("s_cmp_ge_u32 s2, s3", 1),
+            ("s_cmp_eq_i32 s2, s2", 1),
+            ("s_cmp_le_u32 s2, s2", 1),
+            ("s_cmp_ge_i32 s2, s2", 1),
+            ("s_cmp_lt_i32 s2, s2", 0),
+            ("s_cmp_gt_u32 s2, s2", 0),
+            // A bit index uses its low five bits: bit 32 is bit 0, the set bit of 1.
+            ("s_bitcmp1_b32 s3, 32", 1),
+            ("s_bitcmp0_b32 s3, 32", 0),
+            ("s_bitcmp0_b32 s3, 1", 1),
+            ("s_bitcmp1_b32 s2, 31", 1),
+        ];
+        let mut lines = vec!["s_mov_b32 s2, -1".to_string(), "s_mov_b32 s3, 1".into()];
+        for (slot, (comparison, _)) in comparisons.iter().enumerate() {
+            lines.push(comparison.to_string());
+            lines.push(format!("s_cselect_b32 s{}, 1, 0", 10 + slot));
+        }
+
+        let kernel = lower(&COPY.replace("v_lshlrev_b32_e32 v0, 2, v0", &lines.join("\n\t")));
+        let kernarg = kernarg();
+        let mut interp = interpreter(&kernel, &LAUNCH, &kernarg);
+        for instruction in &kernel.instructions.as_slice()[1..=lines.len()] {
+            interp.execute_scalar(WAVE, instruction).unwrap();
+        }
+
+        let registers = &interp.waves[WAVE].registers;
+        for (slot, (comparison, expected)) in comparisons.into_iter().enumerate() {
+            let scc = registers.read_sgpr_word(&interp.arena, Sgpr(10 + slot as u8));
+            assert_eq!(scc, Ok(expected), "{comparison}");
+        }
     }
 
     #[test]

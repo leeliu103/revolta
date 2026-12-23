@@ -214,8 +214,21 @@ fn lower_instruction(
         ("s_lshr_b32", operands) => lower_scalar_op32(ir::ScalarOp32::LShrB32, operands),
         ("s_cselect_b32", operands) => lower_scalar_op32(ir::ScalarOp32::CSelectB32, operands),
         ("s_or_b64", operands) => lower_scalar_op64(ir::ScalarOp64::OrB64, operands),
+        ("s_cmp_lt_i32", operands) => lower_scalar_cmp(ir::ScalarCmpOp::LtI32, operands),
+        ("s_cmp_eq_i32", operands) => lower_scalar_cmp(ir::ScalarCmpOp::EqI32, operands),
+        ("s_cmp_le_i32", operands) => lower_scalar_cmp(ir::ScalarCmpOp::LeI32, operands),
+        ("s_cmp_gt_i32", operands) => lower_scalar_cmp(ir::ScalarCmpOp::GtI32, operands),
+        ("s_cmp_lg_i32", operands) => lower_scalar_cmp(ir::ScalarCmpOp::LgI32, operands),
+        ("s_cmp_ge_i32", operands) => lower_scalar_cmp(ir::ScalarCmpOp::GeI32, operands),
+        ("s_cmp_lt_u32", operands) => lower_scalar_cmp(ir::ScalarCmpOp::LtU32, operands),
+        ("s_cmp_eq_u32", operands) => lower_scalar_cmp(ir::ScalarCmpOp::EqU32, operands),
+        ("s_cmp_le_u32", operands) => lower_scalar_cmp(ir::ScalarCmpOp::LeU32, operands),
+        ("s_cmp_gt_u32", operands) => lower_scalar_cmp(ir::ScalarCmpOp::GtU32, operands),
         ("s_cmp_lg_u32", operands) => lower_scalar_cmp(ir::ScalarCmpOp::LgU32, operands),
+        ("s_cmp_ge_u32", operands) => lower_scalar_cmp(ir::ScalarCmpOp::GeU32, operands),
         ("s_cmp_eq_u64", operands) => lower_scalar_cmp64(ir::ScalarCmp64Op::EqU64, operands),
+        ("s_bitcmp0_b32", operands) => lower_scalar_cmp(ir::ScalarCmpOp::BitCmp0B32, operands),
+        ("s_bitcmp1_b32", operands) => lower_scalar_cmp(ir::ScalarCmpOp::BitCmp1B32, operands),
         ("s_cbranch_scc0", [target]) => Ok(CondBranch {
             condition: BranchCondition::Scc0,
             target: branch_target(target, labels)?,
@@ -1632,6 +1645,39 @@ mod tests {
         let with_dst = instruction_error(&with("s_cmp_lg_u32 s2, s3, 0"));
         let count = "unsupported operand count";
         assert_eq!(with_dst, (1, "s_cmp_lg_u32".into(), count));
+    }
+
+    #[test]
+    fn lowers_the_scalar_comparisons() {
+        use ir::ScalarCmpOp::*;
+        let with = |line: &str| COPY.replace("v_lshlrev_b32_e32 v0, 2, v0", line);
+        let op = |mnemonic: &str| {
+            let kernel = lower(&with(&format!("{mnemonic} s4, s5"))).unwrap();
+            match kernel.instructions.as_slice()[1] {
+                ScalarCmp { op, .. } => op,
+                ref other => panic!("expected a scalar comparison, not {other:?}"),
+            }
+        };
+
+        let comparisons = [
+            ("s_cmp_lt_i32", LtI32),
+            ("s_cmp_eq_i32", EqI32),
+            ("s_cmp_le_i32", LeI32),
+            ("s_cmp_gt_i32", GtI32),
+            ("s_cmp_lg_i32", LgI32),
+            ("s_cmp_ge_i32", GeI32),
+            ("s_cmp_lt_u32", LtU32),
+            ("s_cmp_eq_u32", EqU32),
+            ("s_cmp_le_u32", LeU32),
+            ("s_cmp_gt_u32", GtU32),
+            ("s_cmp_lg_u32", LgU32),
+            ("s_cmp_ge_u32", GeU32),
+            ("s_bitcmp0_b32", BitCmp0B32),
+            ("s_bitcmp1_b32", BitCmp1B32),
+        ];
+        for (mnemonic, expected) in comparisons {
+            assert_eq!(op(mnemonic), expected, "{mnemonic}");
+        }
     }
 
     #[test]

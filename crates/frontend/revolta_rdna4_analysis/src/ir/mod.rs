@@ -110,7 +110,22 @@ pub enum ScalarOp64 {
 /// A scalar comparison of two words, which writes SCC.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScalarCmpOp {
+    LtI32,
+    EqI32,
+    LeI32,
+    GtI32,
+    LgI32,
+    GeI32,
+    LtU32,
+    EqU32,
+    LeU32,
+    GtU32,
     LgU32,
+    GeU32,
+    /// Whether bit `src1 & 31` of `src0` is clear.
+    BitCmp0B32,
+    /// Whether bit `src1 & 31` of `src0` is set.
+    BitCmp1B32,
 }
 
 /// A scalar comparison of two 64-bit values, which writes SCC.
