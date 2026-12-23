@@ -15,8 +15,8 @@ use super::global::GlobalMemory;
 /// The lanes of a wave: gfx1201 compute kernels run 32-lane waves (`wavefront_size32`).
 pub(crate) const LANES: usize = 32;
 
-/// RDNA 4 has SGPRs s0 to s105.
-const SGPRS: usize = 106;
+/// RDNA 4 has SGPRs s0 to s105; the scalar registers reach to ttmp9 at its operand encoding.
+const SGPRS: usize = Sgpr::TTMP9.0 as usize + 1;
 
 /// A wave of the selected workgroup, identified by its index.
 /// Wave `w` holds work-items `32w` to `32w + 31`.

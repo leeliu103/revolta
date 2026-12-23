@@ -20,6 +20,13 @@ pub struct LoweredKernel {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Sgpr(pub u8);
 
+impl Sgpr {
+    /// ttmp7 and ttmp9, at their operand encodings 115 and 117, past the general-purpose
+    /// SGPRs. A wave starts with its workgroup's coordinates in them.
+    pub const TTMP7: Sgpr = Sgpr(115);
+    pub const TTMP9: Sgpr = Sgpr(117);
+}
+
 /// A physical 32-bit vector register, with a separate value in each lane.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Vgpr(pub u8);

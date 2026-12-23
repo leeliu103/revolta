@@ -59,6 +59,13 @@ pub(crate) fn initialize_waves(
         });
     }
 
+    // ttmp7 holds Y and Z in 16 bits each.
+    if y > 0xffff || z > 0xffff {
+        return Err(EvalError::Launch {
+            message: "expected workgroup Y and Z coordinates below 65536".into(),
+        });
+    }
+
     reject_unsupported_inputs(&kernel.descriptor)?;
 
     // Read a required setting and check its supported range.
@@ -135,6 +142,14 @@ pub(crate) fn initialize_waves(
             registers.write_sgpr(Sgpr(kernarg_sgpr + 1), high)?;
         }
 
+        // gfx1201 hands over the workgroup's X in ttmp9, and Y and Z in the low and high halves
+        // of ttmp7, whichever IDs the descriptor enables: the Z half is not cleared for a
+        // kernel that does not enable Z, although LLVM reads all of ttmp7 as Y for one.
+        let x = arena.int(i64::from(x));
+        let yz = arena.int(i64::from(y | z << 16));
+        registers.write_sgpr(Sgpr::TTMP9, x)?;
+        registers.write_sgpr(Sgpr::TTMP7, yz)?;
+
         // Initialize each lane's work-item coordinates in v0.
         for lane in 0..LANES {
             let packed = packed_workitem_id(launch, wave, lane as u32, workitem_id_mode);
@@ -162,7 +177,7 @@ fn reject_unsupported_inputs(descriptor: &BTreeMap<String, u64>) -> Result<(), E
             // Only the compatibility prologue reads it, as the offset of the dwords it loads.
             "user_sgpr_kernarg_preload_offset" => false,
             // gfx1201 passes the workgroup IDs in ttmp9 and ttmp7, not in SGPRs the descriptor
-            // assigns; no supported instruction reads a TTMP register.
+            // assigns.
             "system_sgpr_workgroup_id_x"
             | "system_sgpr_workgroup_id_y"
             | "system_sgpr_workgroup_id_z" => false,
@@ -263,6 +278,31 @@ mod tests {
                 reg: Vgpr(1)
             })
         );
+    }
+
+    #[test]
+    fn a_wave_starts_with_its_workgroups_coordinates() {
+        let kernel = lower_kernel(&parse_kernel(COPY, "copy").unwrap()).unwrap();
+        let launch_at = |workgroup_id, grid_size| WorkgroupLaunch {
+            workgroup_id,
+            grid_size,
+            ..launch(32)
+        };
+        let mut arena = ExprArena::new();
+
+        // The copy kernel enables only X; ttmp7 still holds Y and Z, 3 + 5 * 65536.
+        let waves = initialize_waves(&kernel, &launch_at((2, 3, 5), (3, 4, 6)), &mut arena);
+        let registers = &waves.unwrap()[WaveId(0)].registers;
+        let word = |reg| arena.as_int_const(registers.read_sgpr(reg).unwrap());
+        assert_eq!(
+            [word(Sgpr::TTMP9), word(Sgpr::TTMP7)],
+            [Some(2), Some(327683)]
+        );
+
+        let wide = launch_at((0, 65536, 0), (1, 65537, 1));
+        let message = "expected workgroup Y and Z coordinates below 65536".to_string();
+        let error = initialize_waves(&kernel, &wide, &mut arena).unwrap_err();
+        assert_eq!(error, EvalError::Launch { message });
     }
 
     #[test]

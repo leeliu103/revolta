@@ -451,7 +451,16 @@ fn bin_op_source(operand: &Operand) -> Option<Vop3Src> {
     constant(operand)
         .map(Vop3Src::Inline)
         .or_else(|| vgpr(operand).map(Vop3Src::Vgpr))
-        .or_else(|| sgpr(operand).map(Vop3Src::Sgpr))
+        .or_else(|| scalar_register(operand).map(Vop3Src::Sgpr))
+}
+
+/// A scalar register an instruction reads: an SGPR, or ttmp7 or ttmp9.
+fn scalar_register(operand: &Operand) -> Option<Sgpr> {
+    match operand {
+        Operand::Ttmp(7) => Some(Sgpr::TTMP7),
+        Operand::Ttmp(9) => Some(Sgpr::TTMP9),
+        _ => sgpr(operand),
+    }
 }
 
 /// A 32-bit literal or an inline constant, as the 32 bits of the operand.
@@ -684,6 +693,32 @@ mod tests {
             error("s_barrier"),
             (1, "s_barrier".into(), "unsupported instruction")
         );
+    }
+
+    #[test]
+    fn reads_ttmp7_and_ttmp9_and_writes_no_ttmp_register() {
+        let shift = "v_lshlrev_b32_e32 v0, 2, v0";
+        let with = |line: &str| COPY.replace(shift, line);
+
+        let kernel = lower(&with(
+            "v_dual_mov_b32 v1, ttmp9 :: v_dual_mov_b32 v2, ttmp7",
+        ))
+        .unwrap();
+        let mov = |dst, src| DualHalf::Unary {
+            op: ir::UnaryOp::Mov32,
+            dst: Vgpr(dst),
+            src: Vop3Src::Sgpr(src),
+        };
+        let halves = [mov(1, Sgpr::TTMP9), mov(2, Sgpr::TTMP7)];
+        assert_eq!(kernel.instructions.as_slice()[1], Dual { halves });
+
+        let source = "expected a VGPR, an SGPR or a 32-bit constant source";
+        let other = instruction_error(&with("v_mov_b32_e32 v1, ttmp8"));
+        assert_eq!(other, (1, "v_mov_b32_e32".into(), source));
+
+        let written = instruction_error(&with("s_load_b32 ttmp7, s[0:1], 0x0"));
+        let destination = "expected one destination SGPR";
+        assert_eq!(written, (1, "s_load_b32".into(), destination));
     }
 
     #[test]
