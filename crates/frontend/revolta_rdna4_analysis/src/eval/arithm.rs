@@ -24,7 +24,7 @@ fn operand_type(op: BinOp) -> OperandType {
         BinOp::And32 | BinOp::Or32 | BinOp::Xor32 | BinOp::LShlRev32 | BinOp::LShrRev32 => {
             OperandType::Word
         }
-        BinOp::AddF32 | BinOp::MaxF32 => OperandType::F32,
+        BinOp::AddF32 | BinOp::MulF32 | BinOp::MaxF32 => OperandType::F32,
     }
 }
 
@@ -59,6 +59,7 @@ pub(super) fn evaluate_bin_op(
         BinOp::LShlRev32 => shl32(arena, b, a),
         BinOp::LShrRev32 => lshr32(arena, b, a),
         BinOp::AddF32 => arena.add(F32, a, b),
+        BinOp::MulF32 => arena.mul(F32, a, b),
         BinOp::MaxF32 => arena.max(F32, a, b),
     })
 }
@@ -599,6 +600,19 @@ mod tests {
         // No real has a NaN's bits.
         let nan = compared(CmpOp::EqU32, x, Vop3Src::Inline(0x7fc0_0000));
         assert_eq!(nan, Err(EvalError::SymbolicWord { lane: 3 }));
+    }
+
+    #[test]
+    fn multiplies_floats_as_reals() {
+        let mut arena = ExprArena::new();
+        let name = arena.intern_string("a");
+        let [x, y] = [0, 1].map(|index| arena.input_element(name, index));
+        let two = arena.int(0x4000_0000);
+
+        let product = float_op(&mut arena, BinOp::MulF32, x, y).unwrap();
+        assert_eq!(product, "(a[0] * a[1])");
+        let doubled = float_op(&mut arena, BinOp::MulF32, two, x).unwrap();
+        assert_eq!(doubled, "(2 * a[0])");
     }
 
     #[test]

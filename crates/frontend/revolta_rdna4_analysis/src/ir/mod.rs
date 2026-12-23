@@ -173,6 +173,7 @@ pub enum BinOp {
     /// The logical `src1 >> src0`.
     LShrRev32,
     AddF32,
+    MulF32,
     MaxF32,
 }
 

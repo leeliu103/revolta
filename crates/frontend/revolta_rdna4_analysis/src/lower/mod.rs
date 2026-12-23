@@ -159,6 +159,7 @@ fn lower_instruction(instruction: &Instruction) -> Result<LoweredInstr, &'static
         ("v_lshlrev_b32_e32", operands) => lower_bin_op(ir::BinOp::LShlRev32, operands),
         ("v_lshrrev_b32_e32", operands) => lower_bin_op(ir::BinOp::LShrRev32, operands),
         ("v_add_f32_e32", operands) => lower_bin_op(ir::BinOp::AddF32, operands),
+        ("v_mul_f32_e32", operands) => lower_bin_op(ir::BinOp::MulF32, operands),
         ("v_max_num_f32_e32", operands) => lower_bin_op(ir::BinOp::MaxF32, operands),
         ("v_ldexp_f32", [dst, src0, src1]) => Ok(LdexpF32 {
             dst: vgpr(dst).ok_or("expected one destination VGPR")?,
@@ -356,6 +357,7 @@ fn lower_dual_half(half: &Instruction) -> Result<DualHalf, &'static str> {
     let single = match half.opcode.as_str() {
         "v_dual_mov_b32" => lower_unary_op(ir::UnaryOp::Mov32, &half.operands)?,
         "v_dual_lshlrev_b32" => lower_bin_op(ir::BinOp::LShlRev32, &half.operands)?,
+        "v_dual_mul_f32" => lower_bin_op(ir::BinOp::MulF32, &half.operands)?,
         "v_dual_fmac_f32" => lower_fmac(&half.operands)?,
         _ => return Err(UNKNOWN_OPCODE),
     };
@@ -704,6 +706,19 @@ mod tests {
             },
         ];
         assert_eq!(kernel.instructions.as_slice()[1], Dual { halves });
+
+        // A multiply half is the single v_mul_f32.
+        let mul = "v_dual_mul_f32 v3, v2, v1 :: v_dual_lshlrev_b32 v0, 4, v0";
+        let Dual { halves } = lower(&dual(mul)).unwrap().instructions.as_slice()[1] else {
+            panic!("expected a dual instruction");
+        };
+        let expected = DualHalf::Bin {
+            op: ir::BinOp::MulF32,
+            dst: Vgpr(3),
+            src0: Vop3Src::Vgpr(Vgpr(2)),
+            src1: Vop3Src::Vgpr(Vgpr(1)),
+        };
+        assert_eq!(halves[0], expected);
 
         // An accumulate half is the single v_fmac_f32.
         let fmac = "v_dual_fmac_f32 v1, v2, v10 :: v_dual_lshlrev_b32 v0, 2, v0";
