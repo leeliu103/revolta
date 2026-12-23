@@ -79,22 +79,25 @@ enum RegValue {
     Pending(ExprId),
 }
 
-/// A wave's registers: one value per SGPR, and one per VGPR in each lane.
+/// A wave's registers: one value per SGPR, and in each lane one per VGPR and the VCC bit.
 #[derive(Debug)]
 pub(crate) struct WaveRegisters {
     scalar: [RegValue; SGPRS],
     vector: Vec<LaneRegisters>,
 }
 
+/// One lane's vector registers and its VCC bit as a boolean expression.
 #[derive(Debug, Clone)]
 struct LaneRegisters {
     values: [RegValue; 256],
+    vcc: Option<ExprId>,
 }
 
 impl Default for WaveRegisters {
     fn default() -> Self {
         let lane = LaneRegisters {
             values: [RegValue::Uninitialized; 256],
+            vcc: None,
         };
         Self {
             scalar: [RegValue::Uninitialized; SGPRS],
@@ -257,6 +260,10 @@ impl WaveRegisters {
     ) -> Result<u32, EvalError> {
         let value = self.read_vgpr(lane, reg)?;
         concrete_word(arena, value).ok_or(EvalError::InvalidAddressVgpr { lane, reg })
+    }
+
+    pub fn write_vcc(&mut self, lane: usize, condition: ExprId) {
+        self.vector[lane].vcc = Some(condition);
     }
 
     /// Write a vector register in one lane unless a load is still writing to the register.

@@ -160,6 +160,7 @@ fn lower_instruction(instruction: &Instruction) -> Result<LoweredInstr, &'static
         ("v_lshrrev_b32_e32", operands) => lower_bin_op(ir::BinOp::LShrRev32, operands),
         ("v_add_f32_e32", operands) => lower_bin_op(ir::BinOp::AddF32, operands),
         ("v_max_num_f32_e32", operands) => lower_bin_op(ir::BinOp::MaxF32, operands),
+        ("v_cmp_gt_f32_e32", operands) => lower_cmp(ir::CmpOp::GtF32, operands),
         ("v_mov_b32_e32", operands) => lower_unary_op(ir::UnaryOp::Mov32, operands),
         ("v_add_lshl_u32", operands) => lower_ternary_op(ir::TernaryOp::AddLShl32, operands),
         ("v_fma_f32", [dst, src0, src1, src2]) => Ok(FmaF32 {
@@ -353,6 +354,28 @@ fn lower_dual_half(half: &Instruction) -> Result<DualHalf, &'static str> {
         }),
         LoweredInstr::FmacF32 { dst, src0, src1 } => Ok(DualHalf::FmacF32 { dst, src0, src1 }),
         _ => Err(UNKNOWN_OPCODE),
+    }
+}
+
+fn lower_cmp(op: ir::CmpOp, operands: &[Operand]) -> Result<LoweredInstr, &'static str> {
+    let [vcc, src0, src1] = operands else {
+        return Err("unsupported operand count");
+    };
+    expect_vcc(vcc)?;
+    Ok(LoweredInstr::Cmp {
+        op,
+        src0: bin_op_source(src0)
+            .ok_or("expected a VGPR, an SGPR or a 32-bit constant first source")?,
+        src1: vgpr(src1).ok_or("expected one VGPR second source")?,
+    })
+}
+
+/// An e32 comparison writes VCC implicitly; Clang still prints it, as `vcc_lo` for a wave of
+/// 32 lanes.
+fn expect_vcc(operand: &Operand) -> Result<(), &'static str> {
+    match operand {
+        Operand::VccLo => Ok(()),
+        _ => Err("expected vcc_lo"),
     }
 }
 
@@ -737,6 +760,27 @@ mod tests {
             error("s_barrier"),
             (1, "s_barrier".into(), "unsupported instruction")
         );
+    }
+
+    #[test]
+    fn lowers_a_comparison_that_writes_vcc() {
+        let with = |line: &str| COPY.replace("v_lshlrev_b32_e32 v0, 2, v0", line);
+        let error = |line: &str| instruction_error(&with(line));
+
+        let kernel = lower(&with("v_cmp_gt_f32_e32 vcc_lo, 0xc2fc0000, v1")).unwrap();
+        let compare = Cmp {
+            op: ir::CmpOp::GtF32,
+            src0: Vop3Src::Inline(0xc2fc_0000),
+            src1: Vgpr(1),
+        };
+        assert_eq!(kernel.instructions.as_slice()[1], compare);
+
+        // The e32 form writes VCC and takes a VGPR as its second source.
+        let opcode = || "v_cmp_gt_f32_e32".to_string();
+        let to_sgpr = error("v_cmp_gt_f32_e32 s2, v0, v1");
+        assert_eq!(to_sgpr, (1, opcode(), "expected vcc_lo"));
+        let scalar = error("v_cmp_gt_f32_e32 vcc_lo, v0, s3");
+        assert_eq!(scalar, (1, opcode(), "expected one VGPR second source"));
     }
 
     #[test]

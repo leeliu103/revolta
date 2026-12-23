@@ -77,6 +77,9 @@ fn operand(text: &str) -> Option<Operand> {
             .contains(&value)
             .then_some(Operand::InlineFloat(value.to_bits()));
     }
+    if text == "vcc_lo" {
+        return Some(Operand::VccLo);
+    }
     if let Some(index) = text.strip_prefix("ttmp") {
         let index = index.parse().ok().filter(|index| *index < 16)?;
         return Some(Operand::Ttmp(index));
@@ -279,6 +282,17 @@ mod tests {
 
         let operands = [vgpr(1), Operand::Ttmp(9)];
         assert_eq!(kernel.instructions[1], instr("v_mov_b32_e32", &operands));
+    }
+
+    #[test]
+    fn parses_the_condition_code_of_a_wave_of_32_lanes() {
+        let shift = "v_lshlrev_b32_e32 v0, 2, v0";
+        let source = COPY.replace(shift, "v_cmp_gt_f32_e32 vcc_lo, 0xc2fc0000, v1");
+        let kernel = parse_kernel(&source, "copy").unwrap();
+
+        let operands = [Operand::VccLo, Operand::Imm(0xc2fc_0000), vgpr(1)];
+        let compare = instr("v_cmp_gt_f32_e32", &operands);
+        assert_eq!(kernel.instructions[1], compare);
     }
 
     #[test]

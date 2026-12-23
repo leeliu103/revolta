@@ -55,6 +55,12 @@ pub enum ScalarOp32 {
     LShrB32,
 }
 
+/// A VOPC comparison of two sources, read as f32s.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CmpOp {
+    GtF32,
+}
+
 /// The SGPRs a scalar load writes, one per 32 bits: a single SGPR, or an aligned tuple of two,
 /// four, eight or sixteen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -226,6 +232,12 @@ pub enum LoweredInstr {
         dst: Vgpr,
         srcs: [Vop3Src; 3],
     },
+    /// Sets each lane's VCC bit to `src0 op src1`.
+    Cmp {
+        op: CmpOp,
+        src0: Vop3Src,
+        src1: Vgpr,
+    },
     /// `dst = src0 * src1 + src2`.
     FmaF32 {
         dst: Vgpr,
@@ -297,6 +309,7 @@ impl LoweredInstr {
             Self::BinOp { .. } => "vector op",
             Self::UnaryOp { .. } => "vector op (1 source)",
             Self::TernaryOp { .. } => "vector op (3 sources)",
+            Self::Cmp { .. } => "v_cmp",
             Self::FmaF32 { .. } => "v_fma_f32",
             Self::FmacF32 { .. } => "v_fmac_f32",
             Self::Dual { .. } => "vector op (dual)",

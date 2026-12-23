@@ -2,7 +2,7 @@
 
 use revolta_expr::symbolic_full::{self, ExprArena, ExprId, Type, Width};
 
-use crate::ir::{BinOp, DualHalf, TernaryOp, UnaryOp, Vgpr, Vop3Src};
+use crate::ir::{BinOp, CmpOp, DualHalf, TernaryOp, UnaryOp, Vgpr, Vop3Src};
 
 use super::EvalError;
 use super::wave::{WaveRegisters, concrete_word};
@@ -57,6 +57,22 @@ pub(super) fn evaluate_bin_op(
         BinOp::LShrRev32 => lshr32(arena, b, a),
         BinOp::AddF32 => arena.add(F32, a, b),
         BinOp::MaxF32 => arena.max(F32, a, b),
+    })
+}
+
+/// The boolean `src0 op src1` in `lane`, each source read as an f32.
+pub(super) fn evaluate_cmp(
+    arena: &mut ExprArena,
+    registers: &WaveRegisters,
+    lane: usize,
+    op: CmpOp,
+    src0: Vop3Src,
+    src1: Vgpr,
+) -> Result<ExprId, EvalError> {
+    let a = registers.read_f32_src(arena, lane, src0)?;
+    let b = registers.read_f32(arena, lane, src1)?;
+    Ok(match op {
+        CmpOp::GtF32 => arena.gt(F32, a, b),
     })
 }
 
@@ -215,6 +231,29 @@ mod tests {
 
     fn sum(arena: &mut ExprArena, a: ExprId, b: ExprId) -> Result<String, EvalError> {
         float_op(arena, BinOp::AddF32, a, b)
+    }
+
+    #[test]
+    fn compares_floats_as_reals() {
+        let mut arena = ExprArena::new();
+        let name = arena.intern_string("a");
+        let x = arena.input_element(name, 0);
+        let two = arena.int(0x4000_0000);
+        let mut registers = WaveRegisters::default();
+        registers.write_vgpr(3, Vgpr(1), x).unwrap();
+        registers.write_vgpr(3, Vgpr(2), two).unwrap();
+
+        let mut greater = |src0, src1| {
+            let predicate = evaluate_cmp(&mut arena, &registers, 3, CmpOp::GtF32, src0, src1);
+            arena.display_expr(predicate.unwrap())
+        };
+        // -126 is 0xc2fc0000 as an f32.
+        assert_eq!(
+            greater(Vop3Src::Inline(0xc2fc_0000), Vgpr(1)),
+            "(-126 > a[0])"
+        );
+        assert_eq!(greater(Vop3Src::Vgpr(Vgpr(1)), Vgpr(2)), "(a[0] > 2)");
+        assert_eq!(greater(Vop3Src::Inline(0x4080_0000), Vgpr(2)), "(4 > 2)");
     }
 
     #[test]
