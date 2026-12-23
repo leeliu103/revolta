@@ -132,8 +132,20 @@ impl Interpreter<'_> {
                 let b = self.read_scalar64(wave, *src1)?;
                 let scc = match op {
                     ScalarCmp64Op::EqU64 => a == b,
+                    ScalarCmp64Op::LgU64 => a != b,
                 };
                 self.waves[wave].registers.write_scc(scc);
+                Ok(())
+            }
+            LoweredInstr::BitCmpScalar64 {
+                src,
+                index,
+                expected,
+            } => {
+                let value = self.read_scalar64(wave, *src)?;
+                let index = self.read_scalar_word(wave, *index)? & 63;
+                let bit = (value >> index) & 1 == 1;
+                self.waves[wave].registers.write_scc(bit == *expected);
                 Ok(())
             }
             LoweredInstr::ReadFirstLane { dst, src } => {
@@ -586,6 +598,37 @@ mod tests {
         assert_eq!([4, 5, 6, 7].map(word), [Ok(2), Ok(1), Ok(1), Ok(2)]);
         // An inline -1 is 64 ones.
         assert_eq!([8, 9].map(word), [Ok(u32::MAX), Ok(u32::MAX)]);
+    }
+
+    #[test]
+    fn a_64_bit_inequality_and_bit_comparisons_read_whole_pairs() {
+        // s[2:3] holds 2^32, whose one set bit is bit 32; an index of 96 names bit 32 as well.
+        let lines = [
+            "s_mov_b32 s2, 0",
+            "s_mov_b32 s3, 1",
+            "s_mov_b32 s4, 96",
+            "s_cmp_lg_u64 s[2:3], 0",
+            "s_cselect_b32 s6, 1, 2",
+            "s_cmp_lg_u64 s[2:3], s[2:3]",
+            "s_cselect_b32 s7, 1, 2",
+            "s_bitcmp1_b64 s[2:3], s4",
+            "s_cselect_b32 s8, 1, 2",
+            "s_bitcmp0_b64 s[2:3], 32",
+            "s_cselect_b32 s9, 1, 2",
+            "s_bitcmp0_b64 s[2:3], 0",
+            "s_cselect_b32 s10, 1, 2",
+        ];
+        let kernel = lower(&COPY.replace("v_lshlrev_b32_e32 v0, 2, v0", &lines.join("\n\t")));
+        let kernarg = kernarg();
+        let mut interp = interpreter(&kernel, &LAUNCH, &kernarg);
+        for instruction in &kernel.instructions.as_slice()[1..=lines.len()] {
+            interp.execute_scalar(WAVE, instruction).unwrap();
+        }
+        let registers = &interp.waves[WAVE].registers;
+        let word = |reg| registers.read_sgpr_word(&interp.arena, Sgpr(reg));
+
+        assert_eq!([6, 7].map(word), [Ok(1), Ok(2)]);
+        assert_eq!([8, 9, 10].map(word), [Ok(1), Ok(2), Ok(1)]);
     }
 
     #[test]

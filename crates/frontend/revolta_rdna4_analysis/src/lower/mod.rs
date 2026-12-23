@@ -242,8 +242,11 @@ fn lower_instruction(
         ("s_cmp_lg_u32", operands) => lower_scalar_cmp(ir::ScalarCmpOp::LgU32, operands),
         ("s_cmp_ge_u32", operands) => lower_scalar_cmp(ir::ScalarCmpOp::GeU32, operands),
         ("s_cmp_eq_u64", operands) => lower_scalar_cmp64(ir::ScalarCmp64Op::EqU64, operands),
+        ("s_cmp_lg_u64", operands) => lower_scalar_cmp64(ir::ScalarCmp64Op::LgU64, operands),
         ("s_bitcmp0_b32", operands) => lower_scalar_cmp(ir::ScalarCmpOp::BitCmp0B32, operands),
         ("s_bitcmp1_b32", operands) => lower_scalar_cmp(ir::ScalarCmpOp::BitCmp1B32, operands),
+        ("s_bitcmp0_b64", operands) => lower_bitcmp64(false, operands),
+        ("s_bitcmp1_b64", operands) => lower_bitcmp64(true, operands),
         ("s_cbranch_scc0", [target]) => Ok(CondBranch {
             condition: BranchCondition::Scc0,
             target: branch_target(target, labels)?,
@@ -573,6 +576,18 @@ fn lower_scalar_cmp64(
     };
     let (src0, src1) = scalar_sources64(src0, src1)?;
     Ok(LoweredInstr::ScalarCmp64 { op, src0, src1 })
+}
+
+fn lower_bitcmp64(expected: bool, operands: &[Operand]) -> Result<LoweredInstr, &'static str> {
+    let [src, index] = operands else {
+        return Err("unsupported operand count");
+    };
+    let (src, index) = scalar_source64_and_word(src, index)?;
+    Ok(LoweredInstr::BitCmpScalar64 {
+        src,
+        index,
+        expected,
+    })
 }
 
 fn lower_scalar_cmp(op: ScalarCmpOp, operands: &[Operand]) -> Result<LoweredInstr, &'static str> {
@@ -1824,6 +1839,34 @@ mod tests {
         let reason = "expected at most one 32-bit literal";
         assert_eq!(literals, (1, "s_lshl_b64".into(), reason));
         assert!(lower(&with("s_lshl_b64 s[2:3], 100, 100")).is_ok());
+    }
+
+    #[test]
+    fn lowers_the_64_bit_inequality_and_bit_comparisons() {
+        let with = |line: &str| COPY.replace("v_lshlrev_b32_e32 v0, 2, v0", line);
+        let lowered = |line: &str| lower(&with(line)).unwrap().instructions.as_slice()[1].clone();
+        let pair = ScalarSrc64::Sgprs([Sgpr(8), Sgpr(9)]);
+
+        let differs = ScalarCmp64 {
+            op: ir::ScalarCmp64Op::LgU64,
+            src0: pair,
+            src1: ScalarSrc64::Const(0),
+        };
+        assert_eq!(lowered("s_cmp_lg_u64 s[8:9], 0"), differs);
+
+        // The index is one word; the mnemonic names the bit value that sets SCC.
+        let clear = BitCmpScalar64 {
+            src: pair,
+            index: ScalarSrc::Sgpr(Sgpr(6)),
+            expected: false,
+        };
+        assert_eq!(lowered("s_bitcmp0_b64 s[8:9], s6"), clear);
+        let set = BitCmpScalar64 {
+            src: pair,
+            index: ScalarSrc::Const(63),
+            expected: true,
+        };
+        assert_eq!(lowered("s_bitcmp1_b64 s[8:9], 63"), set);
     }
 
     #[test]

@@ -151,6 +151,7 @@ pub enum ScalarCmpOp {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScalarCmp64Op {
     EqU64,
+    LgU64,
 }
 
 /// The condition of a conditional branch, which is uniform across the wave.
@@ -523,6 +524,12 @@ pub enum LoweredInstr {
         src0: ScalarSrc64,
         src1: ScalarSrc64,
     },
+    /// Sets SCC to whether bit `index & 63` of `src` equals `expected`.
+    BitCmpScalar64 {
+        src: ScalarSrc64,
+        index: ScalarSrc,
+        expected: bool,
+    },
     CondBranch {
         condition: BranchCondition,
         target: InstrId,
@@ -681,6 +688,7 @@ impl LoweredInstr {
             Self::ShiftScalar64 { .. } => "scalar shift (64-bit)",
             Self::ScalarCmp { .. } => "s_cmp",
             Self::ScalarCmp64 { .. } => "s_cmp (64-bit)",
+            Self::BitCmpScalar64 { .. } => "s_bitcmp (64-bit)",
             Self::CondBranch { .. } => "s_cbranch",
             Self::ReadFirstLane { .. } => "v_readfirstlane_b32",
             Self::BinOp { .. } => "vector op",

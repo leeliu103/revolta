@@ -161,6 +161,7 @@ impl<'a> Interpreter<'a> {
             | LoweredInstr::ShiftScalar64 { .. }
             | LoweredInstr::ScalarCmp { .. }
             | LoweredInstr::ScalarCmp64 { .. }
+            | LoweredInstr::BitCmpScalar64 { .. }
             | LoweredInstr::ReadFirstLane { .. }
             | LoweredInstr::GlobalInv
             | LoweredInstr::WaitCnt { .. }
@@ -260,6 +261,7 @@ impl<'a> Interpreter<'a> {
             | LoweredInstr::ShiftScalar64 { .. }
             | LoweredInstr::ScalarCmp { .. }
             | LoweredInstr::ScalarCmp64 { .. }
+            | LoweredInstr::BitCmpScalar64 { .. }
             | LoweredInstr::ReadFirstLane { .. }
             | LoweredInstr::GlobalInv
             | LoweredInstr::DsStore { .. }
