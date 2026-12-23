@@ -10,6 +10,7 @@ mod lds;
 mod record;
 mod scalar;
 mod wave;
+mod word_select;
 
 pub use crate::error::EvalError;
 pub use global::{ArrayDef, ArrayKind, OutputType};

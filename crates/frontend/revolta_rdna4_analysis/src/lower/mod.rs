@@ -161,6 +161,16 @@ fn lower_instruction(instruction: &Instruction) -> Result<LoweredInstr, &'static
         ("v_add_f32_e32", operands) => lower_bin_op(ir::BinOp::AddF32, operands),
         ("v_max_num_f32_e32", operands) => lower_bin_op(ir::BinOp::MaxF32, operands),
         ("v_cmp_gt_f32_e32", operands) => lower_cmp(ir::CmpOp::GtF32, operands),
+        ("v_cndmask_b32_e64", [dst, src0, src1, vcc]) => {
+            expect_vcc(vcc)?;
+            Ok(CndMask32E64 {
+                dst: vgpr(dst).ok_or("expected one destination VGPR")?,
+                src0: bin_op_source(src0)
+                    .ok_or("expected a VGPR, an SGPR or a constant first source")?,
+                src1: bin_op_source(src1)
+                    .ok_or("expected a VGPR, an SGPR or a constant second source")?,
+            })
+        }
         ("v_mov_b32_e32", operands) => lower_unary_op(ir::UnaryOp::Mov32, operands),
         ("v_add_lshl_u32", operands) => lower_ternary_op(ir::TernaryOp::AddLShl32, operands),
         ("v_fma_f32", [dst, src0, src1, src2]) => Ok(FmaF32 {
@@ -238,6 +248,7 @@ fn lower_instruction(instruction: &Instruction) -> Result<LoweredInstr, &'static
             | "global_load_b128"
             | "global_store_b32"
             | "v_fma_f32"
+            | "v_cndmask_b32_e64"
             | "ds_store_b32"
             | "ds_load_b32"
             | "s_wait_loadcnt"
@@ -371,7 +382,7 @@ fn lower_cmp(op: ir::CmpOp, operands: &[Operand]) -> Result<LoweredInstr, &'stat
 }
 
 /// An e32 comparison writes VCC implicitly; Clang still prints it, as `vcc_lo` for a wave of
-/// 32 lanes.
+/// 32 lanes. A select names it as its mask.
 fn expect_vcc(operand: &Operand) -> Result<(), &'static str> {
     match operand {
         Operand::VccLo => Ok(()),
@@ -781,6 +792,22 @@ mod tests {
         assert_eq!(to_sgpr, (1, opcode(), "expected vcc_lo"));
         let scalar = error("v_cmp_gt_f32_e32 vcc_lo, v0, s3");
         assert_eq!(scalar, (1, opcode(), "expected one VGPR second source"));
+    }
+
+    #[test]
+    fn lowers_a_select_on_vcc() {
+        let with = |line: &str| COPY.replace("v_lshlrev_b32_e32 v0, 2, v0", line);
+
+        let kernel = lower(&with("v_cndmask_b32_e64 v2, 0, 0x42800000, vcc_lo")).unwrap();
+        let select = CndMask32E64 {
+            dst: Vgpr(2),
+            src0: Vop3Src::Inline(0),
+            src1: Vop3Src::Inline(0x4280_0000),
+        };
+        assert_eq!(kernel.instructions.as_slice()[1], select);
+
+        let on_sgpr = instruction_error(&with("v_cndmask_b32_e64 v2, v0, v1, s2"));
+        assert_eq!(on_sgpr, (1, "v_cndmask_b32_e64".into(), "expected vcc_lo"));
     }
 
     #[test]

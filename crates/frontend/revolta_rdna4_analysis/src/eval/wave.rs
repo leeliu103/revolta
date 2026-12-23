@@ -4,13 +4,14 @@ use std::collections::VecDeque;
 
 use id_collections::id_type;
 use revolta_expr::arithmetic::encoding::{self, FloatFormat};
-use revolta_expr::symbolic_full::{ExprArena, ExprId};
+use revolta_expr::symbolic_full::{ExprArena, ExprId, Type, Width};
 use revolta_graph::AsyncOpId;
 
 use crate::ir::{GlobalAddress, InstrId, Sgpr, Vgpr, Vop3Src};
 
 use super::EvalError;
 use super::global::GlobalMemory;
+use super::word_select::word_select;
 
 /// The lanes of a wave: gfx1201 compute kernels run 32-lane waves (`wavefront_size32`).
 pub(crate) const LANES: usize = 32;
@@ -262,6 +263,13 @@ impl WaveRegisters {
         concrete_word(arena, value).ok_or(EvalError::InvalidAddressVgpr { lane, reg })
     }
 
+    /// `lane`'s VCC bit, which must have been written by a comparison.
+    pub fn read_vcc(&self, lane: usize) -> Result<ExprId, EvalError> {
+        self.vector[lane]
+            .vcc
+            .ok_or(EvalError::UninitializedVcc { lane })
+    }
+
     pub fn write_vcc(&mut self, lane: usize, condition: ExprId) {
         self.vector[lane].vcc = Some(condition);
     }
@@ -356,13 +364,19 @@ pub(super) fn concrete_word(arena: &ExprArena, value: ExprId) -> Option<u32> {
         .and_then(|value| u32::try_from(value).ok())
 }
 
-/// `value` as an f32 operand: a concrete word is the float its bits encode, and a symbolic value
-/// a real; `None` for a NaN or a concrete value wider than 32 bits.
+/// `value` as an f32 operand: a concrete word is the float its bits encode, a word select the
+/// select of its words' floats, and a symbolic value a real; `None` for a NaN or a concrete
+/// value wider than 32 bits.
 pub(super) fn as_f32(arena: &mut ExprArena, value: ExprId) -> Option<ExprId> {
     if let Some(word) = arena.as_int_const(value) {
         return u32::try_from(word)
             .ok()
             .and_then(|bits| f32_from_bits(arena, bits));
+    }
+    if let Some((condition, then, otherwise)) = word_select(arena, value) {
+        let then = as_f32(arena, then)?;
+        let otherwise = as_f32(arena, otherwise)?;
+        return Some(arena.select(Type::Float(Width(32)), condition, then, otherwise));
     }
     Some(value)
 }

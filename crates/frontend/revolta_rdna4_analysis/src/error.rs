@@ -9,6 +9,7 @@ use crate::ir::{Sgpr, Vgpr};
 pub enum EvalError {
     UninitializedSgpr(Sgpr),
     UninitializedVgpr { lane: usize, reg: Vgpr },
+    UninitializedVcc { lane: usize },
     SymbolicWord { lane: usize },
     SymbolicSgpr(Sgpr),
     InvalidFloatVgpr { lane: usize, reg: Vgpr },
@@ -40,6 +41,7 @@ impl fmt::Display for EvalError {
             Self::UninitializedVgpr { lane, reg } => {
                 write!(f, "uninitialized vector register v{} in lane {lane}", reg.0)
             }
+            Self::UninitializedVcc { lane } => write!(f, "uninitialized VCC bit in lane {lane}"),
             Self::SymbolicWord { lane } => {
                 write!(
                     f,
