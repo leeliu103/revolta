@@ -10,6 +10,7 @@ pub enum EvalError {
     UninitializedSgpr(Sgpr),
     UninitializedVgpr { lane: usize, reg: Vgpr },
     SymbolicWord { lane: usize },
+    SymbolicSgpr(Sgpr),
     InvalidFloatVgpr { lane: usize, reg: Vgpr },
     InvalidFloatSgpr(Sgpr),
     InvalidFloatConstant(u32),
@@ -43,6 +44,13 @@ impl fmt::Display for EvalError {
                 write!(
                     f,
                     "integer operand in lane {lane} must be a concrete 32-bit word"
+                )
+            }
+            Self::SymbolicSgpr(reg) => {
+                write!(
+                    f,
+                    "scalar register s{} must contain a concrete 32-bit word",
+                    reg.0
                 )
             }
             Self::InvalidFloatVgpr { lane, reg } => {

@@ -39,6 +39,22 @@ pub enum Vop3Src {
     Inline(u32),
 }
 
+/// The source of a scalar ALU instruction: an SGPR or a constant whose 32 bits are the operand.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScalarSrc {
+    Sgpr(Sgpr),
+    Const(u32),
+}
+
+/// A 32-bit scalar ALU operation of two sources over words. Each also writes SCC, which is
+/// not modeled: no supported instruction reads it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScalarOp32 {
+    AndB32,
+    /// The logical `src0 >> src1`, using the count's low five bits.
+    LShrB32,
+}
+
 /// The SGPRs a scalar load writes, one per 32 bits: a single SGPR, or an aligned tuple of two,
 /// four, eight or sixteen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -185,6 +201,12 @@ pub enum LoweredInstr {
         base: [Sgpr; 2],
         offset: u32,
     },
+    ScalarOp32 {
+        op: ScalarOp32,
+        dst: Sgpr,
+        src0: ScalarSrc,
+        src1: ScalarSrc,
+    },
     /// `dst = src0 op src1` in each lane.
     BinOp {
         op: BinOp,
@@ -271,6 +293,7 @@ impl LoweredInstr {
     pub fn name(&self) -> &'static str {
         match self {
             Self::ScalarLoad { .. } => "s_load",
+            Self::ScalarOp32 { .. } => "scalar op",
             Self::BinOp { .. } => "vector op",
             Self::UnaryOp { .. } => "vector op (1 source)",
             Self::TernaryOp { .. } => "vector op (3 sources)",

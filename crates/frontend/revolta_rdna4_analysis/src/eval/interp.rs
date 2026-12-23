@@ -147,7 +147,8 @@ impl<'a> Interpreter<'a> {
                 self.record_barrier_arrival(wave, pc);
                 self.waves[wave].status = Status::AtBarrier;
             }
-            LoweredInstr::GlobalInv
+            LoweredInstr::ScalarOp32 { .. }
+            | LoweredInstr::GlobalInv
             | LoweredInstr::WaitCnt { .. }
             | LoweredInstr::BarrierSignal
             | LoweredInstr::Clause
@@ -193,7 +194,8 @@ impl<'a> Interpreter<'a> {
                 }
                 Ok(())
             }
-            LoweredInstr::GlobalInv
+            LoweredInstr::ScalarOp32 { .. }
+            | LoweredInstr::GlobalInv
             | LoweredInstr::DsStore { .. }
             | LoweredInstr::DsLoad { .. }
             | LoweredInstr::BarrierSignal

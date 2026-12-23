@@ -16,6 +16,7 @@ pub use eval::{
 };
 pub use ir::{
     BinOp, DsLoadDst, DsStoreData, DualHalf, GlobalAddress, GlobalLoadDst, GlobalStoreSrc, InstrId,
-    LoweredInstr, LoweredKernel, ScalarLoadDst, Sgpr, TernaryOp, UnaryOp, Vgpr, Vop3Src,
+    LoweredInstr, LoweredKernel, ScalarLoadDst, ScalarOp32, ScalarSrc, Sgpr, TernaryOp, UnaryOp,
+    Vgpr, Vop3Src,
 };
 pub use lower::{LowerError, declares_gfx1201, lower_kernel};

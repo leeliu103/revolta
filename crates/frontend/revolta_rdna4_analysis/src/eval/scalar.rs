@@ -1,6 +1,6 @@
 //! Scalar instructions (memory and waits) for a wave, as another `impl Interpreter`.
 
-use crate::ir::{LoweredInstr, ScalarLoadDst, Sgpr};
+use crate::ir::{LoweredInstr, ScalarLoadDst, ScalarOp32, ScalarSrc, Sgpr};
 
 use super::wave::WaveId;
 use super::{EvalError, Interpreter};
@@ -54,6 +54,17 @@ impl Interpreter<'_> {
                 ScalarLoadDst::B256(regs) => self.scalar_load(wave, regs, *base, *offset),
                 ScalarLoadDst::B512(regs) => self.scalar_load(wave, regs, *base, *offset),
             },
+            LoweredInstr::ScalarOp32 {
+                op,
+                dst,
+                src0,
+                src1,
+            } => {
+                let a = self.read_scalar_word(wave, *src0)?;
+                let b = self.read_scalar_word(wave, *src1)?;
+                let value = self.arena.int(i64::from(scalar_op32(*op, a, b)));
+                self.waves[wave].registers.write_sgpr(*dst, value)
+            }
             LoweredInstr::WaitCnt {
                 loadcnt,
                 dscnt,
@@ -85,6 +96,13 @@ impl Interpreter<'_> {
             // The barrier takes effect at the wait directly behind its signal.
             LoweredInstr::BarrierSignal | LoweredInstr::Clause | LoweredInstr::DelayAlu => Ok(()),
             _ => Err(EvalError::UnsupportedInstruction),
+        }
+    }
+
+    fn read_scalar_word(&self, wave: WaveId, src: ScalarSrc) -> Result<u32, EvalError> {
+        match src {
+            ScalarSrc::Sgpr(reg) => self.waves[wave].registers.read_sgpr_word(&self.arena, reg),
+            ScalarSrc::Const(bits) => Ok(bits),
         }
     }
 
@@ -133,6 +151,14 @@ impl Interpreter<'_> {
     }
 }
 
+/// `a op b`.
+fn scalar_op32(op: ScalarOp32, a: u32, b: u32) -> u32 {
+    match op {
+        ScalarOp32::AndB32 => a & b,
+        ScalarOp32::LShrB32 => a >> (b & 31),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -170,6 +196,41 @@ mod tests {
             .into_iter()
             .flat_map(u64::to_le_bytes)
             .collect()
+    }
+
+    #[test]
+    fn computes_scalar_words() {
+        assert_eq!(scalar_op32(ScalarOp32::AndB32, 0x0005_0003, 0xffff), 3);
+        assert_eq!(scalar_op32(ScalarOp32::LShrB32, 0x0005_0003, 16), 5);
+
+        // A shift uses its count's low five bits: 33 shifts by one.
+        let shifted = scalar_op32(ScalarOp32::LShrB32, 0x8000_0000, 33);
+        assert_eq!(shifted, 0x4000_0000);
+    }
+
+    #[test]
+    fn a_scalar_operation_reads_the_workgroups_coordinates() {
+        let launch = WorkgroupLaunch {
+            workgroup_id: (2, 3, 5),
+            grid_size: (3, 4, 6),
+            ..LAUNCH
+        };
+        let lines = "s_lshr_b32 s2, ttmp7, 16\n\ts_and_b32 s3, s2, s9";
+        let kernel = lower(&COPY.replace("v_lshlrev_b32_e32 v0, 2, v0", lines));
+        let kernarg = kernarg();
+        let mut interp = interpreter(&kernel, &launch, &kernarg);
+        let instructions = kernel.instructions.as_slice();
+
+        interp.execute_scalar(WAVE, &instructions[1]).unwrap();
+        let z = interp.waves[WAVE].registers.read_sgpr(Sgpr(2)).unwrap();
+        assert_eq!(interp.arena.as_int_const(z), Some(5));
+
+        // s9 was never written.
+        let unwritten = EvalError::UninitializedSgpr(Sgpr(9));
+        assert_eq!(
+            interp.execute_scalar(WAVE, &instructions[2]),
+            Err(unwritten)
+        );
     }
 
     #[test]

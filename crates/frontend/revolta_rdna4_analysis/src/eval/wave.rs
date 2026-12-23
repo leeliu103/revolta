@@ -113,6 +113,12 @@ impl WaveRegisters {
         }
     }
 
+    /// A scalar register's concrete 32-bit word.
+    pub fn read_sgpr_word(&self, arena: &ExprArena, reg: Sgpr) -> Result<u32, EvalError> {
+        let value = self.read_sgpr(reg)?;
+        concrete_word(arena, value).ok_or(EvalError::SymbolicSgpr(reg))
+    }
+
     /// Write a scalar register unless a load is still writing to it.
     pub fn write_sgpr(&mut self, reg: Sgpr, value: ExprId) -> Result<(), EvalError> {
         self.check_scalar_destination(reg)?;

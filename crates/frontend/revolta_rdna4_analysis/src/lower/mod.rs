@@ -7,7 +7,7 @@ use id_collections::IdVec;
 use crate::frontend::ast::{Instruction, Kernel, Operand, RegFile};
 use crate::ir::{
     self, DsLoadDst, DsStoreData, DualHalf, GlobalAddress, GlobalLoadDst, GlobalStoreSrc,
-    LoweredInstr, LoweredKernel, ScalarLoadDst, Sgpr, Vgpr, Vop3Src,
+    LoweredInstr, LoweredKernel, ScalarLoadDst, ScalarSrc, Sgpr, Vgpr, Vop3Src,
 };
 
 #[derive(Debug, PartialEq, Eq)]
@@ -151,6 +151,8 @@ fn lower_instruction(instruction: &Instruction) -> Result<LoweredInstr, &'static
             base,
             offset,
         ),
+        ("s_and_b32", operands) => lower_scalar_op32(ir::ScalarOp32::AndB32, operands),
+        ("s_lshr_b32", operands) => lower_scalar_op32(ir::ScalarOp32::LShrB32, operands),
         ("v_and_b32_e32", operands) => lower_bin_op(ir::BinOp::And32, operands),
         ("v_or_b32_e32", operands) => lower_bin_op(ir::BinOp::Or32, operands),
         ("v_xor_b32_e32", operands) => lower_bin_op(ir::BinOp::Xor32, operands),
@@ -265,6 +267,48 @@ fn lower_scalar_load(
 }
 
 /// Each source is a register or a constant.
+fn lower_scalar_op32(
+    op: ir::ScalarOp32,
+    operands: &[Operand],
+) -> Result<LoweredInstr, &'static str> {
+    let [dst, src0, src1] = operands else {
+        return Err("unsupported operand count");
+    };
+    let (src0, src1) = scalar_sources(src0, src1)?;
+    Ok(LoweredInstr::ScalarOp32 {
+        op,
+        dst: sgpr(dst).ok_or("expected one destination SGPR")?,
+        src0,
+        src1,
+    })
+}
+
+/// A SOP2 encoding holds at most one 32-bit literal.
+fn scalar_sources(src0: &Operand, src1: &Operand) -> Result<(ScalarSrc, ScalarSrc), &'static str> {
+    let src0 = scalar_source(src0).ok_or("expected an SGPR or a 32-bit constant first source")?;
+    let src1 = scalar_source(src1).ok_or("expected an SGPR or a 32-bit constant second source")?;
+    let literal = |src: ScalarSrc| matches!(src, ScalarSrc::Const(bits) if !is_inline(bits));
+    if literal(src0) && literal(src1) && src0 != src1 {
+        return Err("expected at most one 32-bit literal");
+    }
+    Ok((src0, src1))
+}
+
+/// Whether a 32-bit operand is one of RDNA 4's inline integer or float constants.
+fn is_inline(bits: u32) -> bool {
+    let integer = bits as i32;
+    (-16..=64).contains(&integer)
+        || [0.5f32, -0.5, 1.0, -1.0, 2.0, -2.0, 4.0, -4.0]
+            .iter()
+            .any(|value| value.to_bits() == bits)
+}
+
+fn scalar_source(operand: &Operand) -> Option<ScalarSrc> {
+    constant(operand)
+        .map(ScalarSrc::Const)
+        .or_else(|| scalar_register(operand).map(ScalarSrc::Sgpr))
+}
+
 fn lower_bin_op(op: ir::BinOp, operands: &[Operand]) -> Result<LoweredInstr, &'static str> {
     let [dst, src0, src1] = operands else {
         return Err("unsupported operand count");
@@ -693,6 +737,26 @@ mod tests {
             error("s_barrier"),
             (1, "s_barrier".into(), "unsupported instruction")
         );
+    }
+
+    #[test]
+    fn lowers_a_scalar_operation_with_at_most_one_literal() {
+        let with = |line: &str| COPY.replace("v_lshlrev_b32_e32 v0, 2, v0", line);
+
+        let kernel = lower(&with("s_and_b32 s2, ttmp7, 0xffff")).unwrap();
+        let and = ScalarOp32 {
+            op: ir::ScalarOp32::AndB32,
+            dst: Sgpr(2),
+            src0: ScalarSrc::Sgpr(Sgpr::TTMP7),
+            src1: ScalarSrc::Const(0xffff),
+        };
+        assert_eq!(kernel.instructions.as_slice()[1], and);
+
+        // Two different literals do not fit the encoding; one beside an inline constant does.
+        let literals = instruction_error(&with("s_and_b32 s2, 100, 200"));
+        let reason = "expected at most one 32-bit literal";
+        assert_eq!(literals, (1, "s_and_b32".into(), reason));
+        assert!(lower(&with("s_lshr_b32 s2, 0x80000000, 33")).is_ok());
     }
 
     #[test]
