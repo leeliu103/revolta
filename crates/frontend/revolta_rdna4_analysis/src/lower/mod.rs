@@ -181,6 +181,19 @@ fn lower_instruction(
             src1: ScalarSrc::Const(u32::MAX),
         }),
         ("s_add_co_i32", operands) => lower_scalar_op32(ir::ScalarOp32::AddI32, operands),
+        ("s_lshl1_add_u32", operands) => lower_scalar_op32(ir::ScalarOp32::LShlAddU32(1), operands),
+        ("s_lshl2_add_u32", operands) => lower_scalar_op32(ir::ScalarOp32::LShlAddU32(2), operands),
+        ("s_lshl3_add_u32", operands) => lower_scalar_op32(ir::ScalarOp32::LShlAddU32(3), operands),
+        ("s_lshl4_add_u32", operands) => lower_scalar_op32(ir::ScalarOp32::LShlAddU32(4), operands),
+        ("s_addk_co_i32", [dst, src]) => {
+            let dst = sgpr(dst).ok_or("expected one destination SGPR")?;
+            Ok(ScalarOp32 {
+                op: ir::ScalarOp32::AddI32,
+                dst,
+                src0: ScalarSrc::Sgpr(dst),
+                src1: ScalarSrc::Const(simm16(src).ok_or("expected a 16-bit integer")?),
+            })
+        }
         ("s_sub_co_i32", operands) => lower_scalar_op32(ir::ScalarOp32::SubI32, operands),
         ("s_sub_co_u32", operands) => lower_scalar_op32(ir::ScalarOp32::SubU32, operands),
         ("s_sub_co_ci_u32", operands) => lower_scalar_op32(ir::ScalarOp32::SubbU32, operands),
@@ -414,6 +427,7 @@ fn lower_instruction(
             | "s_movk_i32"
             | "s_mov_b32"
             | "s_not_b32"
+            | "s_addk_co_i32"
             | "s_cbranch_scc0"
             | "s_cbranch_scc1"
             | "global_load_b32"
@@ -1535,6 +1549,33 @@ mod tests {
         assert_eq!(op("s_min_i32 s2, s4, s5"), ir::ScalarOp32::MinI32);
         assert_eq!(op("s_min_u32 s2, s4, s5"), ir::ScalarOp32::MinU32);
         assert_eq!(op("s_max_u32 s2, s4, s5"), ir::ScalarOp32::MaxU32);
+
+        for shift in 1..=4 {
+            let line = format!("s_lshl{shift}_add_u32 s2, s4, s5");
+            assert_eq!(op(&line), ir::ScalarOp32::LShlAddU32(shift));
+        }
+    }
+
+    #[test]
+    fn lowers_an_add_of_a_16_bit_constant_onto_its_destination() {
+        let with = |line: &str| COPY.replace("v_lshlrev_b32_e32 v0, 2, v0", line);
+
+        // 0xffff is the 16-bit -1.
+        let kernel = lower(&with("s_addk_co_i32 s2, 0xffff")).unwrap();
+        let decrement = ScalarOp32 {
+            op: ir::ScalarOp32::AddI32,
+            dst: Sgpr(2),
+            src0: ScalarSrc::Sgpr(Sgpr(2)),
+            src1: ScalarSrc::Const(u32::MAX),
+        };
+        assert_eq!(kernel.instructions.as_slice()[1], decrement);
+
+        let wide = instruction_error(&with("s_addk_co_i32 s2, 0x10000"));
+        let reason = "expected a 16-bit integer";
+        assert_eq!(wide, (1, "s_addk_co_i32".into(), reason));
+        let register = instruction_error(&with("s_addk_co_i32 s2, s3, 1"));
+        let count = "unsupported operand count";
+        assert_eq!(register, (1, "s_addk_co_i32".into(), count));
     }
 
     #[test]

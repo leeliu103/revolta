@@ -57,6 +57,8 @@ pub enum ScalarSrc64 {
 /// A 32-bit scalar ALU operation of two sources over words, with its effect on SCC.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScalarOp32 {
+    /// `(src0 << n) + src1` for `n` in 1..=4; SCC is the carry out of the 64-bit sum.
+    LShlAddU32(u8),
     /// SCC is the signed overflow.
     AddI32,
     /// SCC is the signed overflow.

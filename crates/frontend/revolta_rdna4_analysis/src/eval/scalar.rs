@@ -246,6 +246,10 @@ fn scalar_op32(
 ) -> Result<(u32, Option<bool>), EvalError> {
     let scc_if_nonzero = |value: u32| (value, Some(value != 0));
     Ok(match op {
+        ScalarOp32::LShlAddU32(shift) => {
+            let sum = (u64::from(a) << shift) + u64::from(b);
+            (sum as u32, Some(sum >> 32 != 0))
+        }
         ScalarOp32::AddI32 => {
             let (sum, overflow) = (a as i32).overflowing_add(b as i32);
             (sum as u32, Some(overflow))
@@ -395,6 +399,11 @@ mod tests {
         assert_eq!(compute(ScalarOp32::MaxI32, 3, -5), (3, Some(true)));
         assert_eq!(compute(ScalarOp32::MaxI32, -5, 3), (3, Some(false)));
         assert_eq!(compute(ScalarOp32::MaxI32, 3, 3), (3, Some(false)));
+
+        // A shift-and-add's SCC is the carry of the whole sum, a bit shifted out included.
+        assert_eq!(compute(ScalarOp32::LShlAddU32(4), 3, 5), (53, Some(false)));
+        assert_eq!(compute(ScalarOp32::LShlAddU32(1), min, 0), (0, Some(true)));
+        assert_eq!(compute(ScalarOp32::LShlAddU32(2), 1, -1), (3, Some(true)));
     }
 
     #[test]
