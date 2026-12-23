@@ -222,8 +222,39 @@ pub(super) fn evaluate_ldexp_f32(
     Ok(arena.select(F32, condition, then, otherwise))
 }
 
-/// `mask ? src1 : src0` in `lane`. A word selected against a real is the f32 its bits encode,
+/// `VCC ? src1 : src0` in `lane`. A word selected against a real is the f32 its bits encode,
 /// read as `WaveRegisters::read_f32` reads it; two words are selected by `select_words`.
+pub(super) fn evaluate_cndmask(
+    arena: &mut ExprArena,
+    registers: &WaveRegisters,
+    lane: usize,
+    src0: Vop3Src,
+    src1: Vgpr,
+) -> Result<ExprId, EvalError> {
+    let condition = registers.read_vcc(lane)?;
+    let a = registers.read_src(arena, lane, src0)?;
+    let b = registers.read_vgpr(lane, src1)?;
+    if let Some(word) = select::equal_arms(arena, condition, b, a) {
+        return Ok(word);
+    }
+    if let Some(word) = select_words(arena, condition, a, b) {
+        return Ok(word);
+    }
+    if let Some(exponent) = exponent::select(arena, condition, b, a) {
+        return Ok(exponent);
+    }
+    let (a, b) = match (is_word(arena, a), is_word(arena, b)) {
+        (true, false) => (registers.read_f32_src(arena, lane, src0)?, b),
+        (false, true) => (a, registers.read_f32(arena, lane, src1)?),
+        _ => (a, b),
+    };
+    if let Some(value) = select::real_arms(arena, F32, condition, b, a) {
+        return Ok(value);
+    }
+    Ok(arena.select(B32, condition, b, a))
+}
+
+/// `mask ? src1 : src0` in `lane`, each source mixed with the other as `evaluate_cndmask` does.
 pub(super) fn evaluate_cndmask_e64(
     arena: &mut ExprArena,
     registers: &WaveRegisters,
@@ -526,6 +557,34 @@ mod tests {
         // Lane 4's VCC bit was never written.
         let unwritten =
             evaluate_cndmask_e64(&mut arena, &registers, 4, zero, sixty_four, LaneMask::Vcc);
+        assert_eq!(unwritten, Err(EvalError::UninitializedVcc { lane: 4 }));
+    }
+
+    #[test]
+    fn selects_its_second_source_where_the_vcc_bit_is_set() {
+        let mut arena = ExprArena::new();
+        let name = arena.intern_string("a");
+        let [x, y] = [0, 1].map(|index| arena.input_element(name, index));
+        let mut registers = WaveRegisters::default();
+        registers.write_vgpr(3, Vgpr(1), x).unwrap();
+        registers.write_vgpr(3, Vgpr(2), y).unwrap();
+
+        let above = Vop3Src::Inline(0x42ae_ac50);
+        let condition = evaluate_cmp(&mut arena, &registers, 3, CmpOp::LtF32, above, Vgpr(1));
+        registers.write_vcc(3, condition.unwrap());
+        let mut selected = |src0, src1| {
+            let value = evaluate_cndmask(&mut arena, &registers, 3, src0, src1);
+            arena.display_expr(value.unwrap())
+        };
+
+        // A constant beside a real is the f32 it encodes.
+        let reals = selected(Vop3Src::Vgpr(Vgpr(1)), Vgpr(2));
+        assert_eq!(reals, "((87.3365478515625 < a[0]) ? a[1] : a[0])");
+        let one = selected(Vop3Src::Inline(0x3f80_0000), Vgpr(2));
+        assert_eq!(one, "((87.3365478515625 < a[0]) ? a[1] : 1)");
+
+        // Lane 4's VCC bit was never written.
+        let unwritten = evaluate_cndmask(&mut arena, &registers, 4, above, Vgpr(2));
         assert_eq!(unwritten, Err(EvalError::UninitializedVcc { lane: 4 }));
     }
 

@@ -9,8 +9,8 @@ use crate::ir::{InstrId, LaneMask, LoweredInstr, LoweredKernel};
 
 use super::EvalError;
 use super::arithm::{
-    evaluate_bin_op, evaluate_cmp, evaluate_cmp_e64, evaluate_cndmask_e64, evaluate_dual_half,
-    evaluate_fmac, evaluate_ldexp_f32, evaluate_ternary_op, evaluate_unary_op,
+    evaluate_bin_op, evaluate_cmp, evaluate_cmp_e64, evaluate_cndmask, evaluate_cndmask_e64,
+    evaluate_dual_half, evaluate_fmac, evaluate_ldexp_f32, evaluate_ternary_op, evaluate_unary_op,
 };
 use super::declarations::declare_orders;
 use super::global::{ArrayDef, GlobalMemory};
@@ -168,6 +168,7 @@ impl<'a> Interpreter<'a> {
             | LoweredInstr::LdexpF32 { .. }
             | LoweredInstr::Cmp { .. }
             | LoweredInstr::CmpE64 { .. }
+            | LoweredInstr::CndMask32 { .. }
             | LoweredInstr::CndMask32E64 { .. }
             | LoweredInstr::FmaF32 { .. }
             | LoweredInstr::FmacF32 { .. }
@@ -200,6 +201,7 @@ impl<'a> Interpreter<'a> {
             | LoweredInstr::UnaryOp { .. }
             | LoweredInstr::TernaryOp { .. }
             | LoweredInstr::LdexpF32 { .. }
+            | LoweredInstr::CndMask32 { .. }
             | LoweredInstr::CndMask32E64 { .. }
             | LoweredInstr::FmaF32 { .. }
             | LoweredInstr::FmacF32 { .. }
@@ -274,6 +276,10 @@ impl<'a> Interpreter<'a> {
             }
             LoweredInstr::LdexpF32 { dst, src0, src1 } => {
                 let result = evaluate_ldexp_f32(&mut self.arena, registers, lane, *src0, *src1)?;
+                registers.write_vgpr(lane, *dst, result)
+            }
+            LoweredInstr::CndMask32 { dst, src0, src1 } => {
+                let result = evaluate_cndmask(&mut self.arena, registers, lane, *src0, *src1)?;
                 registers.write_vgpr(lane, *dst, result)
             }
             LoweredInstr::CndMask32E64 {

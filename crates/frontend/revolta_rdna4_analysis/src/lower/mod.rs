@@ -186,6 +186,15 @@ fn lower_instruction(instruction: &Instruction) -> Result<LoweredInstr, &'static
                 .ok_or("expected a VGPR, an SGPR or a constant second source")?,
             mask: lane_mask(mask).ok_or("expected vcc_lo or an SGPR as the mask")?,
         }),
+        ("v_cndmask_b32_e32", [dst, src0, src1, vcc]) => {
+            expect_vcc(vcc)?;
+            Ok(CndMask32 {
+                dst: vgpr(dst).ok_or("expected one destination VGPR")?,
+                src0: bin_op_source(src0)
+                    .ok_or("expected a VGPR, an SGPR or a 32-bit constant first source")?,
+                src1: vgpr(src1).ok_or("expected one VGPR second source")?,
+            })
+        }
         ("v_mov_b32_e32", operands) => lower_unary_op(ir::UnaryOp::Mov32, operands),
         ("v_cvt_f32_i32_e32", operands) => lower_unary_op(ir::UnaryOp::CvtF32I32, operands),
         ("v_cvt_f32_u32_e32", operands) => lower_unary_op(ir::UnaryOp::CvtF32U32, operands),
@@ -283,6 +292,7 @@ fn lower_instruction(instruction: &Instruction) -> Result<LoweredInstr, &'static
             | "v_fma_f32"
             | "v_ldexp_f32"
             | "v_cndmask_b32_e64"
+            | "v_cndmask_b32_e32"
             | "ds_store_b32"
             | "ds_load_b32"
             | "ds_bpermute_b32"
@@ -429,8 +439,8 @@ fn lower_cmp_e64(op: ir::CmpOp, operands: &[Operand]) -> Result<LoweredInstr, &'
     })
 }
 
-/// An e32 comparison writes VCC implicitly; Clang still prints it, as `vcc_lo` for a wave of
-/// 32 lanes.
+/// An e32 comparison writes, and `v_cndmask_b32_e32` reads, VCC implicitly; Clang still prints
+/// it, as `vcc_lo` for a wave of 32 lanes.
 fn expect_vcc(operand: &Operand) -> Result<(), &'static str> {
     match operand {
         Operand::VccLo => Ok(()),
@@ -942,6 +952,27 @@ mod tests {
         let in_pair = instruction_error(&with("v_cndmask_b32_e64 v2, v0, v1, s[2:3]"));
         let reason = "expected vcc_lo or an SGPR as the mask";
         assert_eq!(in_pair, (1, "v_cndmask_b32_e64".into(), reason));
+    }
+
+    #[test]
+    fn lowers_a_select_that_reads_vcc() {
+        let with = |line: &str| COPY.replace("v_lshlrev_b32_e32 v0, 2, v0", line);
+        let error = |line: &str| instruction_error(&with(line));
+
+        let kernel = lower(&with("v_cndmask_b32_e32 v1, v1, v2, vcc_lo")).unwrap();
+        let select = CndMask32 {
+            dst: Vgpr(1),
+            src0: Vop3Src::Vgpr(Vgpr(1)),
+            src1: Vgpr(2),
+        };
+        assert_eq!(kernel.instructions.as_slice()[1], select);
+
+        // The e32 form reads VCC and takes a VGPR as its second source.
+        let opcode = || "v_cndmask_b32_e32".to_string();
+        let on_sgpr = error("v_cndmask_b32_e32 v1, v1, v2, s2");
+        assert_eq!(on_sgpr, (1, opcode(), "expected vcc_lo"));
+        let scalar = error("v_cndmask_b32_e32 v1, v1, s3, vcc_lo");
+        assert_eq!(scalar, (1, opcode(), "expected one VGPR second source"));
     }
 
     #[test]

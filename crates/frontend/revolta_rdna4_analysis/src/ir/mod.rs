@@ -296,6 +296,12 @@ pub enum LoweredInstr {
         src0: Vop3Src,
         src1: Vop3Src,
     },
+    /// `dst = VCC ? src1 : src0` in each lane.
+    CndMask32 {
+        dst: Vgpr,
+        src0: Vop3Src,
+        src1: Vgpr,
+    },
     /// `dst = mask ? src1 : src0` in each lane.
     CndMask32E64 {
         dst: Vgpr,
@@ -384,6 +390,7 @@ impl LoweredInstr {
             Self::TernaryOp { .. } => "vector op (3 sources)",
             Self::Cmp { .. } | Self::CmpE64 { .. } => "v_cmp",
             Self::LdexpF32 { .. } => "v_ldexp_f32",
+            Self::CndMask32 { .. } => "v_cndmask_b32",
             Self::CndMask32E64 { .. } => "v_cndmask_b32 (e64)",
             Self::FmaF32 { .. } => "v_fma_f32",
             Self::FmacF32 { .. } => "v_fmac_f32",
