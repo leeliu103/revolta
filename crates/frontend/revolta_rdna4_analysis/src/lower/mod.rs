@@ -160,6 +160,13 @@ fn lower_instruction(instruction: &Instruction) -> Result<LoweredInstr, &'static
         ("v_lshrrev_b32_e32", operands) => lower_bin_op(ir::BinOp::LShrRev32, operands),
         ("v_add_f32_e32", operands) => lower_bin_op(ir::BinOp::AddF32, operands),
         ("v_max_num_f32_e32", operands) => lower_bin_op(ir::BinOp::MaxF32, operands),
+        ("v_ldexp_f32", [dst, src0, src1]) => Ok(LdexpF32 {
+            dst: vgpr(dst).ok_or("expected one destination VGPR")?,
+            src0: bin_op_source(src0)
+                .ok_or("expected a VGPR, an SGPR or a constant first source")?,
+            src1: bin_op_source(src1)
+                .ok_or("expected a VGPR, an SGPR or a constant second source")?,
+        }),
         ("v_cmp_gt_f32_e32", operands) => lower_cmp(ir::CmpOp::GtF32, operands),
         ("v_cndmask_b32_e64", [dst, src0, src1, vcc]) => {
             expect_vcc(vcc)?;
@@ -249,6 +256,7 @@ fn lower_instruction(instruction: &Instruction) -> Result<LoweredInstr, &'static
             | "global_load_b128"
             | "global_store_b32"
             | "v_fma_f32"
+            | "v_ldexp_f32"
             | "v_cndmask_b32_e64"
             | "ds_store_b32"
             | "ds_load_b32"
@@ -793,6 +801,25 @@ mod tests {
         assert_eq!(to_sgpr, (1, opcode(), "expected vcc_lo"));
         let scalar = error("v_cmp_gt_f32_e32 vcc_lo, v0, s3");
         assert_eq!(scalar, (1, opcode(), "expected one VGPR second source"));
+    }
+
+    #[test]
+    fn lowers_ldexp_with_a_literal_exponent() {
+        let with = |line: &str| COPY.replace("v_lshlrev_b32_e32 v0, 2, v0", line);
+
+        let kernel = lower(&with("v_ldexp_f32 v1, v1, 0xffffffc0")).unwrap();
+        let ldexp = LdexpF32 {
+            dst: Vgpr(1),
+            src0: Vop3Src::Vgpr(Vgpr(1)),
+            src1: Vop3Src::Inline(0xffff_ffc0),
+        };
+        assert_eq!(kernel.instructions.as_slice()[1], ldexp);
+
+        let count = instruction_error(&with("v_ldexp_f32 v1, v1"));
+        assert_eq!(
+            count,
+            (1, "v_ldexp_f32".into(), "unsupported operand count")
+        );
     }
 
     #[test]

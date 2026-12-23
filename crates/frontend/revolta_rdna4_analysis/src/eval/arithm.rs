@@ -7,7 +7,7 @@ use crate::ir::{BinOp, CmpOp, DualHalf, TernaryOp, UnaryOp, Vgpr, Vop3Src};
 
 use super::EvalError;
 use super::wave::{WaveRegisters, concrete_word};
-use super::word_select::{is_word, select_words};
+use super::word_select::{is_word, select_words, word_select};
 
 const F32: Type = Type::Float(Width(32));
 const B32: Type = Type::Bits(Width(32));
@@ -76,6 +76,61 @@ pub(super) fn evaluate_cmp(
     Ok(match op {
         CmpOp::GtF32 => arena.gt(F32, a, b),
     })
+}
+
+/// `src0 * 2^src1` in `lane`, for a concrete i32 exponent.
+pub(super) fn evaluate_ldexp_f32(
+    arena: &mut ExprArena,
+    registers: &WaveRegisters,
+    lane: usize,
+    src0: Vop3Src,
+    src1: Vop3Src,
+) -> Result<ExprId, EvalError> {
+    let value = registers.read_f32_src(arena, lane, src0)?;
+    let exponent = registers.read_src(arena, lane, src1)?;
+    if let Some(exponent) = concrete_word(arena, exponent) {
+        return Ok(exponent::scale_by_power_of_two(
+            arena,
+            F32,
+            value,
+            exponent as i32,
+        ));
+    }
+    if exponent::is_symbolic_exponent(arena, exponent) {
+        if let Some(exponential) = exponent::accurate_exp(arena, F32, value, exponent) {
+            return Ok(exponential);
+        }
+        return Ok(exponent::scale_by_exponent(arena, F32, value, exponent));
+    }
+    let (condition, then, otherwise) =
+        word_select(arena, exponent).ok_or(EvalError::SymbolicWord { lane })?;
+    let (Some(then), Some(otherwise)) =
+        (concrete_word(arena, then), concrete_word(arena, otherwise))
+    else {
+        // OCML's `expm1` clamps its `rndne` exponent, `n == 128 ? 127 : n`: each side scales.
+        let mut scale = |exponent: ExprId| match concrete_word(arena, exponent) {
+            Some(word) => Ok(exponent::scale_by_power_of_two(
+                arena,
+                F32,
+                value,
+                word as i32,
+            )),
+            None if exponent::is_symbolic_exponent(arena, exponent) => {
+                Ok(exponent::scale_by_exponent(arena, F32, value, exponent))
+            }
+            None => Err(EvalError::SymbolicWord { lane }),
+        };
+        let (then, otherwise) = (scale(then)?, scale(otherwise)?);
+        return Ok(arena.select(F32, condition, then, otherwise));
+    };
+    let exponents = [then as i32, otherwise as i32];
+    if let Some(unshifted) = exponent::denormal_exp2_shift(arena, F32, value, condition, exponents)
+    {
+        return Ok(unshifted);
+    }
+    let then = exponent::scale_by_power_of_two(arena, F32, value, exponents[0]);
+    let otherwise = exponent::scale_by_power_of_two(arena, F32, value, exponents[1]);
+    Ok(arena.select(F32, condition, then, otherwise))
 }
 
 /// `VCC ? src1 : src0` in `lane`. A word selected against a real is the f32 its bits encode,
@@ -339,6 +394,64 @@ mod tests {
         // Lane 4's VCC bit was never written.
         let unwritten = evaluate_cndmask_e64(&mut arena, &registers, 4, zero, sixty_four);
         assert_eq!(unwritten, Err(EvalError::UninitializedVcc { lane: 4 }));
+    }
+
+    #[test]
+    fn scales_by_a_power_of_two() {
+        let mut arena = ExprArena::new();
+        let name = arena.intern_string("a");
+        let [x, y] = [0, 1].map(|index| arena.input_element(name, index));
+        let mut registers = WaveRegisters::default();
+        registers.write_vgpr(3, Vgpr(1), x).unwrap();
+        registers.write_vgpr(3, Vgpr(2), y).unwrap();
+        let [x, y] = [1, 2].map(|reg| Vop3Src::Vgpr(Vgpr(reg)));
+
+        let mut scaled = |registers: &WaveRegisters, value, exponent| {
+            let result = evaluate_ldexp_f32(&mut arena, registers, 3, value, exponent);
+            result.map(|value| arena.display_expr(value))
+        };
+        assert_eq!(
+            scaled(&registers, x, Vop3Src::Inline(3)).unwrap(),
+            "(a[0] * 8)"
+        );
+        // The exponent is a signed word: 0xfffffffe is -2.
+        let quarter = scaled(&registers, x, Vop3Src::Inline(0xffff_fffe));
+        assert_eq!(quarter.unwrap(), "(a[0] * 0.25)");
+        // A symbolic exponent has no known bits.
+        let symbolic = Err(EvalError::SymbolicWord { lane: 3 });
+        assert_eq!(scaled(&registers, x, y), symbolic);
+    }
+
+    #[test]
+    fn reads_the_denormal_guard_of_exp2_as_the_exp2_it_guards() {
+        let mut arena = ExprArena::new();
+        let name = arena.intern_string("a");
+        let x = arena.input_element(name, 0);
+        let mut registers = WaveRegisters::default();
+        registers.write_vgpr(3, Vgpr(1), x).unwrap();
+        let reg = |reg| Vop3Src::Vgpr(Vgpr(reg));
+
+        // LLVM's exp2: below -126 the input is raised by 64 and the result scaled by 2^-64.
+        let below = Vop3Src::Inline(0xc2fc_0000);
+        let condition = evaluate_cmp(&mut arena, &registers, 3, CmpOp::GtF32, below, Vgpr(1));
+        registers.write_vcc(3, condition.unwrap());
+        let [zero, raise, lower] = [0, 0x4280_0000, 0xffff_ffc0].map(Vop3Src::Inline);
+        let shift = evaluate_cndmask_e64(&mut arena, &registers, 3, zero, raise).unwrap();
+        registers.write_vgpr(3, Vgpr(2), shift).unwrap();
+        let sum = evaluate_bin_op(&mut arena, &registers, 3, BinOp::AddF32, reg(1), reg(2));
+        registers.write_vgpr(3, Vgpr(3), sum.unwrap()).unwrap();
+        let power = evaluate_unary_op(&mut arena, &registers, 3, UnaryOp::Exp2F32, reg(3));
+        registers.write_vgpr(3, Vgpr(4), power.unwrap()).unwrap();
+        let exponent = evaluate_cndmask_e64(&mut arena, &registers, 3, zero, lower).unwrap();
+        registers.write_vgpr(3, Vgpr(5), exponent).unwrap();
+
+        let guarded = evaluate_ldexp_f32(&mut arena, &registers, 3, reg(4), reg(5)).unwrap();
+        assert_eq!(arena.display_expr(guarded), "exp2(a[0])");
+
+        // Another value under the same exponents is scaled on each side of the select.
+        let scaled = evaluate_ldexp_f32(&mut arena, &registers, 3, reg(1), reg(5)).unwrap();
+        let sides = "((-126 > a[0]) ? (a[0] * 0.00000000000000000005421010862427522) : (a[0] * 1))";
+        assert_eq!(arena.display_expr(scaled), sides);
     }
 
     #[test]
