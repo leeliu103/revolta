@@ -175,9 +175,14 @@ fn lower_instruction(
         }),
         ("s_add_co_i32", operands) => lower_scalar_op32(ir::ScalarOp32::AddI32, operands),
         ("s_sub_co_i32", operands) => lower_scalar_op32(ir::ScalarOp32::SubI32, operands),
+        ("s_sub_co_u32", operands) => lower_scalar_op32(ir::ScalarOp32::SubU32, operands),
+        ("s_sub_co_ci_u32", operands) => lower_scalar_op32(ir::ScalarOp32::SubbU32, operands),
         ("s_mul_i32", operands) => lower_scalar_op32(ir::ScalarOp32::MulI32, operands),
         ("s_mul_hi_i32", operands) => lower_scalar_op32(ir::ScalarOp32::MulHiI32, operands),
+        ("s_min_i32", operands) => lower_scalar_op32(ir::ScalarOp32::MinI32, operands),
+        ("s_min_u32", operands) => lower_scalar_op32(ir::ScalarOp32::MinU32, operands),
         ("s_max_i32", operands) => lower_scalar_op32(ir::ScalarOp32::MaxI32, operands),
+        ("s_max_u32", operands) => lower_scalar_op32(ir::ScalarOp32::MaxU32, operands),
         ("s_and_b32", operands) => lower_scalar_op32(ir::ScalarOp32::AndB32, operands),
         ("s_lshr_b32", operands) => lower_scalar_op32(ir::ScalarOp32::LShrB32, operands),
         ("s_cselect_b32", operands) => lower_scalar_op32(ir::ScalarOp32::CSelectB32, operands),
@@ -1509,6 +1514,12 @@ mod tests {
         assert_eq!(op("s_mul_i32 s2, s2, s2"), ir::ScalarOp32::MulI32);
         assert_eq!(op("s_mul_hi_i32 s14, s7, s6"), ir::ScalarOp32::MulHiI32);
         assert_eq!(op("s_max_i32 s6, s6, s7"), ir::ScalarOp32::MaxI32);
+
+        assert_eq!(op("s_sub_co_u32 s2, s4, s5"), ir::ScalarOp32::SubU32);
+        assert_eq!(op("s_sub_co_ci_u32 s2, s4, s5"), ir::ScalarOp32::SubbU32);
+        assert_eq!(op("s_min_i32 s2, s4, s5"), ir::ScalarOp32::MinI32);
+        assert_eq!(op("s_min_u32 s2, s4, s5"), ir::ScalarOp32::MinU32);
+        assert_eq!(op("s_max_u32 s2, s4, s5"), ir::ScalarOp32::MaxU32);
     }
 
     #[test]

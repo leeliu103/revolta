@@ -259,10 +259,22 @@ fn scalar_op32(
             let product = i64::from(a as i32) * i64::from(b as i32);
             ((product >> 32) as u32, None)
         }
+        ScalarOp32::SubU32 => (a.wrapping_sub(b), Some(b > a)),
+        ScalarOp32::SubbU32 => {
+            let borrow = u32::from(registers.read_scc()?);
+            let scc = u64::from(b) + u64::from(borrow) > u64::from(a);
+            (a.wrapping_sub(b).wrapping_sub(borrow), Some(scc))
+        }
+        ScalarOp32::MinI32 => {
+            let (a, b) = (a as i32, b as i32);
+            (a.min(b) as u32, Some(a < b))
+        }
+        ScalarOp32::MinU32 => (a.min(b), Some(a < b)),
         ScalarOp32::MaxI32 => {
             let (a, b) = (a as i32, b as i32);
             (a.max(b) as u32, Some(a > b))
         }
+        ScalarOp32::MaxU32 => (a.max(b), Some(a > b)),
         ScalarOp32::AndB32 => scc_if_nonzero(a & b),
         ScalarOp32::LShrB32 => scc_if_nonzero(a >> (b & 31)),
         ScalarOp32::CSelectB32 => (if registers.read_scc()? { a } else { b }, None),
@@ -350,6 +362,36 @@ mod tests {
         assert_eq!(compute(ScalarOp32::MaxI32, 3, -5), (3, Some(true)));
         assert_eq!(compute(ScalarOp32::MaxI32, -5, 3), (3, Some(false)));
         assert_eq!(compute(ScalarOp32::MaxI32, 3, 3), (3, Some(false)));
+    }
+
+    #[test]
+    fn computes_borrows_and_unsigned_extremes() {
+        let mut registers = WaveRegisters::default();
+        let (sub, subb) = (ScalarOp32::SubU32, ScalarOp32::SubbU32);
+
+        // SCC is the borrow out; an unwritten SCC is no borrow to subtract.
+        let borrowed = scalar_op32(&registers, sub, 3, 5);
+        assert_eq!(borrowed, Ok((u32::MAX - 1, Some(true))));
+        let unwritten = scalar_op32(&registers, subb, 3, 5);
+        assert_eq!(unwritten, Err(EvalError::UninitializedScc));
+
+        // With the borrow in, 5 - 5 wraps, and u32::MAX + 1 still exceeds u32::MAX.
+        registers.write_scc(true);
+        let compute = |op, a, b| scalar_op32(&registers, op, a, b).unwrap();
+        assert_eq!(compute(subb, 5, 5), (u32::MAX, Some(true)));
+        assert_eq!(compute(subb, u32::MAX, u32::MAX), (u32::MAX, Some(true)));
+        assert_eq!(compute(subb, 7, 5), (1, Some(false)));
+
+        // -1 is the signed minimum of -1 and 1 and their unsigned maximum; equal sources
+        // leave SCC clear.
+        let (min_i32, min_u32, max_u32) =
+            (ScalarOp32::MinI32, ScalarOp32::MinU32, ScalarOp32::MaxU32);
+        assert_eq!(compute(min_i32, u32::MAX, 1), (u32::MAX, Some(true)));
+        assert_eq!(compute(min_u32, u32::MAX, 1), (1, Some(false)));
+        assert_eq!(compute(max_u32, u32::MAX, 1), (u32::MAX, Some(true)));
+        for op in [min_i32, min_u32, max_u32] {
+            assert_eq!(compute(op, 4, 4), (4, Some(false)));
+        }
     }
 
     #[test]

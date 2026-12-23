@@ -65,9 +65,19 @@ pub enum ScalarOp32 {
     MulI32,
     /// The high word of the signed product; SCC is unchanged.
     MulHiI32,
+    /// SCC is the borrow out.
+    SubU32,
+    /// `src0 - src1 - SCC`; SCC is the borrow out.
+    SubbU32,
+    /// Signed minimum; SCC is whether src0 < src1.
+    MinI32,
+    /// Unsigned minimum; SCC is whether src0 < src1.
+    MinU32,
     /// Signed maximum; SCC is whether src0 > src1: gfx1201 follows §6.4 of the RDNA 4 ISA,
     /// not its §16.1, which says `>=`.
     MaxI32,
+    /// Unsigned maximum; SCC is whether src0 > src1, as for `MaxI32`.
+    MaxU32,
     /// SCC is whether the result is nonzero, as for `LShrB32`.
     AndB32,
     /// The logical `src0 >> src1`, using the count's low five bits.
