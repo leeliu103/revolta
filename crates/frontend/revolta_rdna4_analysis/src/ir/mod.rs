@@ -246,6 +246,12 @@ pub enum LoweredInstr {
         src0: ScalarSrc,
         src1: ScalarSrc,
     },
+    /// Copy the lowest active lane's value into an SGPR. Every lane of a wave is active, so
+    /// that lane is lane 0.
+    ReadFirstLane {
+        dst: Sgpr,
+        src: Vgpr,
+    },
     /// `dst = src0 op src1` in each lane.
     BinOp {
         op: BinOp,
@@ -359,6 +365,7 @@ impl LoweredInstr {
         match self {
             Self::ScalarLoad { .. } => "s_load",
             Self::ScalarOp32 { .. } => "scalar op",
+            Self::ReadFirstLane { .. } => "v_readfirstlane_b32",
             Self::BinOp { .. } => "vector op",
             Self::UnaryOp { .. } => "vector op (1 source)",
             Self::TernaryOp { .. } => "vector op (3 sources)",

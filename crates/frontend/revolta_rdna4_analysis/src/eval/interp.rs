@@ -149,6 +149,7 @@ impl<'a> Interpreter<'a> {
                 self.waves[wave].status = Status::AtBarrier;
             }
             LoweredInstr::ScalarOp32 { .. }
+            | LoweredInstr::ReadFirstLane { .. }
             | LoweredInstr::GlobalInv
             | LoweredInstr::WaitCnt { .. }
             | LoweredInstr::BarrierSignal
@@ -215,6 +216,7 @@ impl<'a> Interpreter<'a> {
                 Ok(())
             }
             LoweredInstr::ScalarOp32 { .. }
+            | LoweredInstr::ReadFirstLane { .. }
             | LoweredInstr::GlobalInv
             | LoweredInstr::DsStore { .. }
             | LoweredInstr::DsLoad { .. }

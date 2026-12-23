@@ -65,6 +65,12 @@ impl Interpreter<'_> {
                 let value = self.arena.int(i64::from(scalar_op32(*op, a, b)));
                 self.waves[wave].registers.write_sgpr(*dst, value)
             }
+            LoweredInstr::ReadFirstLane { dst, src } => {
+                // Every lane of a wave is active, so the lowest active lane is lane 0.
+                let registers = &mut self.waves[wave].registers;
+                let value = registers.read_vgpr(0, *src)?;
+                registers.write_sgpr(*dst, value)
+            }
             LoweredInstr::WaitCnt {
                 loadcnt,
                 dscnt,
@@ -164,7 +170,7 @@ mod tests {
     use super::*;
     use crate::eval::WorkgroupLaunch;
     use crate::frontend::parse::parse_kernel;
-    use crate::ir::LoweredKernel;
+    use crate::ir::{LoweredKernel, Vgpr};
     use crate::lower::lower_kernel;
 
     const COPY: &str = include_str!("../../../../revolta_pipeline/tests/rdna4/success/copy.s");
@@ -227,6 +233,33 @@ mod tests {
 
         // s9 was never written.
         let unwritten = EvalError::UninitializedSgpr(Sgpr(9));
+        assert_eq!(
+            interp.execute_scalar(WAVE, &instructions[2]),
+            Err(unwritten)
+        );
+    }
+
+    #[test]
+    fn each_wave_copies_its_own_first_lane() {
+        let launch = WorkgroupLaunch {
+            workgroup_size: (64, 1, 1),
+            ..LAUNCH
+        };
+        let lines = "v_readfirstlane_b32 s4, v0\n\tv_readfirstlane_b32 s2, v5";
+        let kernel = lower(&COPY.replace("v_lshlrev_b32_e32 v0, 2, v0", lines));
+        let kernarg = kernarg();
+        let mut interp = interpreter(&kernel, &launch, &kernarg);
+        let instructions = kernel.instructions.as_slice();
+
+        // v0 holds the work-item id: lane 0 of the second wave is work-item 32.
+        for (wave, first) in [(WaveId(0), 0), (WaveId(1), 32)] {
+            interp.execute_scalar(wave, &instructions[1]).unwrap();
+            let copied = interp.waves[wave].registers.read_sgpr(Sgpr(4)).unwrap();
+            assert_eq!(interp.arena.as_int_const(copied), Some(first));
+        }
+
+        let (lane, reg) = (0, Vgpr(5));
+        let unwritten = EvalError::UninitializedVgpr { lane, reg };
         assert_eq!(
             interp.execute_scalar(WAVE, &instructions[2]),
             Err(unwritten)

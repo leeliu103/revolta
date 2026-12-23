@@ -153,6 +153,10 @@ fn lower_instruction(instruction: &Instruction) -> Result<LoweredInstr, &'static
         ),
         ("s_and_b32", operands) => lower_scalar_op32(ir::ScalarOp32::AndB32, operands),
         ("s_lshr_b32", operands) => lower_scalar_op32(ir::ScalarOp32::LShrB32, operands),
+        ("v_readfirstlane_b32", [dst, src]) => Ok(ReadFirstLane {
+            dst: sgpr(dst).ok_or("expected one destination SGPR")?,
+            src: vgpr(src).ok_or("expected one source VGPR")?,
+        }),
         ("v_and_b32_e32", operands) => lower_bin_op(ir::BinOp::And32, operands),
         ("v_or_b32_e32", operands) => lower_bin_op(ir::BinOp::Or32, operands),
         ("v_xor_b32_e32", operands) => lower_bin_op(ir::BinOp::Xor32, operands),
@@ -261,6 +265,7 @@ fn lower_instruction(instruction: &Instruction) -> Result<LoweredInstr, &'static
             | "global_load_b96"
             | "global_load_b128"
             | "global_store_b32"
+            | "v_readfirstlane_b32"
             | "v_fma_f32"
             | "v_ldexp_f32"
             | "v_cndmask_b32_e64"
@@ -926,6 +931,30 @@ mod tests {
         let reason = "expected at most one 32-bit literal";
         assert_eq!(literals, (1, "s_and_b32".into(), reason));
         assert!(lower(&with("s_lshr_b32 s2, 0x80000000, 33")).is_ok());
+    }
+
+    #[test]
+    fn lowers_the_copy_of_a_first_lane_into_an_sgpr() {
+        let with = |line: &str| COPY.replace("v_lshlrev_b32_e32 v0, 2, v0", line);
+
+        let kernel = lower(&with("v_readfirstlane_b32 s4, v1")).unwrap();
+        let (dst, src) = (Sgpr(4), Vgpr(1));
+        assert_eq!(
+            kernel.instructions.as_slice()[1],
+            ReadFirstLane { dst, src }
+        );
+
+        let to_vgpr = instruction_error(&with("v_readfirstlane_b32 v4, v1"));
+        let destination = "expected one destination SGPR";
+        assert_eq!(to_vgpr, (1, "v_readfirstlane_b32".into(), destination));
+
+        let from_sgpr = instruction_error(&with("v_readfirstlane_b32 s4, s1"));
+        let source = "expected one source VGPR";
+        assert_eq!(from_sgpr, (1, "v_readfirstlane_b32".into(), source));
+
+        let alone = instruction_error(&with("v_readfirstlane_b32 s4"));
+        let count = "unsupported operand count";
+        assert_eq!(alone, (1, "v_readfirstlane_b32".into(), count));
     }
 
     #[test]
