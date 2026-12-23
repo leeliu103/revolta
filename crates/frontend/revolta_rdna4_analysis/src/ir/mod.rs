@@ -33,13 +33,14 @@ pub enum Vop3Src {
 }
 
 /// The SGPRs a scalar load writes, one per 32 bits: a single SGPR, or an aligned tuple of two,
-/// four or eight.
+/// four, eight or sixteen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScalarLoadDst {
     B32(Sgpr),
     B64([Sgpr; 2]),
     B128([Sgpr; 4]),
     B256([Sgpr; 8]),
+    B512([Sgpr; 16]),
 }
 
 /// The VGPRs a global load writes, one per 32 bits: a single VGPR or a tuple of three or four.

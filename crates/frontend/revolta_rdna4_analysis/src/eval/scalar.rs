@@ -52,6 +52,7 @@ impl Interpreter<'_> {
                 ScalarLoadDst::B64(regs) => self.scalar_load(wave, regs, *base, *offset),
                 ScalarLoadDst::B128(regs) => self.scalar_load(wave, regs, *base, *offset),
                 ScalarLoadDst::B256(regs) => self.scalar_load(wave, regs, *base, *offset),
+                ScalarLoadDst::B512(regs) => self.scalar_load(wave, regs, *base, *offset),
             },
             LoweredInstr::WaitCnt {
                 loadcnt,

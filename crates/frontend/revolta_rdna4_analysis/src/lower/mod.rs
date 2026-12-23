@@ -144,6 +144,13 @@ fn lower_instruction(instruction: &Instruction) -> Result<LoweredInstr, &'static
             base,
             offset,
         ),
+        ("s_load_b512", [dst, base, offset]) => lower_scalar_load(
+            sgprs(dst)
+                .map(ScalarLoadDst::B512)
+                .ok_or("expected an aligned sixteen-SGPR destination")?,
+            base,
+            offset,
+        ),
         ("v_and_b32_e32", operands) => lower_bin_op(ir::BinOp::And32, operands),
         ("v_or_b32_e32", operands) => lower_bin_op(ir::BinOp::Or32, operands),
         ("v_xor_b32_e32", operands) => lower_bin_op(ir::BinOp::Xor32, operands),
@@ -222,6 +229,7 @@ fn lower_instruction(instruction: &Instruction) -> Result<LoweredInstr, &'static
             | "s_load_b64"
             | "s_load_b128"
             | "s_load_b256"
+            | "s_load_b512"
             | "global_load_b32"
             | "global_load_b96"
             | "global_load_b128"
@@ -708,6 +716,14 @@ mod tests {
                 0,
                 "s_load_b128".into(),
                 "expected an aligned four-SGPR destination"
+            )
+        );
+        assert_eq!(
+            instruction_error(&with("s_load_b128 s[0:3]", "s_load_b512 s[2:17]")),
+            (
+                0,
+                "s_load_b512".into(),
+                "expected an aligned sixteen-SGPR destination"
             )
         );
         assert_eq!(

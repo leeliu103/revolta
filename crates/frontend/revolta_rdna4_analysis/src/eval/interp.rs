@@ -466,9 +466,9 @@ mod tests {
         let kernel = lower(COPY);
         let mut interp = interpreter(&kernel, &arrays(64));
         let pointer = [Sgpr(0), Sgpr(1)];
-        let regs = [8, 9, 10, 11, 12, 13, 14, 15].map(Sgpr);
+        let regs = std::array::from_fn(|i| Sgpr(16 + i as u8));
         let wide = LoweredInstr::ScalarLoad {
-            dst: ScalarLoadDst::B256(regs),
+            dst: ScalarLoadDst::B512(regs),
             base: pointer,
             offset: 16,
         };
@@ -486,7 +486,7 @@ mod tests {
             let value = interp.waves[WAVE].registers.read_sgpr(reg).unwrap();
             interp.arena.display_expr(value)
         };
-        assert_eq!([element(Sgpr(8)), element(Sgpr(15))], ["in[4]", "in[11]"]);
+        assert_eq!([element(Sgpr(16)), element(Sgpr(31))], ["in[4]", "in[19]"]);
 
         // `out` holds no input element.
         let from_output = LoweredInstr::ScalarLoad {
