@@ -204,6 +204,8 @@ impl<'a> Interpreter<'a> {
         match condition {
             BranchCondition::Scc0 => Ok(!registers.read_scc()?),
             BranchCondition::Scc1 => registers.read_scc(),
+            BranchCondition::VccNz => Ok(registers.read_vcc_mask(&self.arena)? != 0),
+            BranchCondition::VccZ => Ok(registers.read_vcc_mask(&self.arena)? == 0),
         }
     }
 
@@ -961,6 +963,41 @@ mod tests {
             error: EvalError::UninitializedScc,
         };
         assert_eq!(run_kernel(&unwritten, 64).0, aborted);
+    }
+
+    #[test]
+    fn a_branch_on_vcc_asks_whether_any_lane_passed() {
+        let lines = [
+            "s_mov_b32 s4, 0",
+            "v_cmp_eq_u32_e64 vcc_lo, 5, v0",
+            "s_cbranch_vccnz .Lsome",
+            "s_add_co_i32 s4, s4, 2",
+            ".Lsome:",
+            "s_cbranch_vccz .Lnone",
+            "s_add_co_i32 s4, s4, 2",
+            ".Lnone:",
+            "v_lshlrev_b32_e32 v0, s4, v0",
+        ];
+        let branched = COPY.replace("v_lshlrev_b32_e32 v0, 2, v0", &lines.join("\n\t"));
+
+        // Only work-item 5 passes, a lane of the first wave: that wave skips the first add and
+        // the second wave the second, so each shifts by the copy kernel's count.
+        assert_eq!(run_kernel(&branched, 64), run_kernel(COPY, 64));
+
+        let aborted = |branch: &str, pc, error| {
+            let source = COPY.replace("s_endpgm", &format!(".Lend:\n\t{branch} .Lend\n\ts_endpgm"));
+            let (wave, pc) = (WaveId(0), InstrId(pc));
+            assert_eq!(
+                run_kernel(&source, 64).0,
+                Terminal::Aborted { wave, pc, error }
+            );
+        };
+        // No comparison wrote the VCC this branch reads.
+        let unwritten = EvalError::UninitializedVcc { lane: 0 };
+        aborted("s_cbranch_vccz", 6, unwritten);
+        // The comparison of an input element leaves a bit no branch can decide on.
+        let compared = "v_cmp_lt_f32_e32 vcc_lo, 0, v1\n\ts_cbranch_vccnz";
+        aborted(compared, 7, EvalError::SymbolicVcc { lane: 0 });
     }
 
     #[test]

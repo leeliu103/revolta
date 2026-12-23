@@ -327,6 +327,20 @@ impl WaveRegisters {
             .ok_or(EvalError::UninitializedVcc { lane })
     }
 
+    /// VCC as a 32-bit lane mask; every lane's bit must be a concrete boolean.
+    pub fn read_vcc_mask(&self, arena: &ExprArena) -> Result<u32, EvalError> {
+        let mut mask = 0;
+        for lane in 0..self.vector.len() {
+            let bit = self.read_vcc(lane)?;
+            match arena.as_bool(bit) {
+                Some(true) => mask |= 1 << lane,
+                Some(false) => {}
+                None => return Err(EvalError::SymbolicVcc { lane }),
+            }
+        }
+        Ok(mask)
+    }
+
     /// Store one comparison predicate per lane in VCC or an SGPR. An SGPR retains a concrete
     /// mask as an ordinary word, bit `i` for lane `i`.
     pub fn write_lane_mask(

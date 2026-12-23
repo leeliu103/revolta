@@ -161,6 +161,10 @@ pub enum BranchCondition {
     Scc0,
     /// SCC is set.
     Scc1,
+    /// Some lane's VCC bit is set.
+    VccNz,
+    /// No lane's VCC bit is set.
+    VccZ,
 }
 
 /// A lane mask that selects or receives one bit per lane of a 32-lane wave: VCC's low half or

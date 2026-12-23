@@ -13,6 +13,7 @@ pub enum EvalError {
     UninitializedScc,
     SymbolicWord { lane: usize },
     SymbolicSgpr(Sgpr),
+    SymbolicVcc { lane: usize },
     InvalidFloatVgpr { lane: usize, reg: Vgpr },
     InvalidFloatSgpr(Sgpr),
     InvalidFloatConstant(u32),
@@ -56,6 +57,12 @@ impl fmt::Display for EvalError {
                     f,
                     "scalar register s{} must contain a concrete 32-bit word",
                     reg.0
+                )
+            }
+            Self::SymbolicVcc { lane } => {
+                write!(
+                    f,
+                    "VCC bit in lane {lane} must be concrete to form a lane mask"
                 )
             }
             Self::InvalidFloatVgpr { lane, reg } => {
