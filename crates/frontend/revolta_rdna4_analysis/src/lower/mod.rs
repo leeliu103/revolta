@@ -59,13 +59,34 @@ pub fn lower_kernel(kernel: &Kernel) -> Result<LoweredKernel, LowerError> {
                 reason,
             })
         })
-        .collect::<Result<_, _>>()?;
+        .collect::<Result<Vec<_>, _>>()?;
+    if let Some(index) = unpaired_barrier_half(&instructions) {
+        return Err(LowerError::Instruction {
+            index,
+            opcode: kernel.instructions[index].opcode.clone(),
+            reason: "expected s_barrier_signal directly followed by s_barrier_wait",
+        });
+    }
     Ok(LoweredKernel {
         name: kernel.name.clone(),
         target: kernel.target.clone(),
         instructions: IdVec::from_vec(instructions),
         descriptor: kernel.descriptor.clone(),
     })
+}
+
+/// RDNA 4 writes the workgroup barrier as two instructions. Only a signal directly followed by
+/// its wait is modeled, as one barrier: the index of a half without the other, if any.
+fn unpaired_barrier_half(instructions: &[LoweredInstr]) -> Option<usize> {
+    let is = |index: usize, half: LoweredInstr| instructions.get(index) == Some(&half);
+    instructions
+        .iter()
+        .enumerate()
+        .position(|(index, instruction)| match instruction {
+            LoweredInstr::BarrierSignal => !is(index + 1, LoweredInstr::BarrierWait),
+            LoweredInstr::BarrierWait => index == 0 || !is(index - 1, LoweredInstr::BarrierSignal),
+            _ => false,
+        })
 }
 
 /// Whether an `.amdgcn_target` names gfx1201, with any target features. Clang leaves the
@@ -191,6 +212,9 @@ fn lower_instruction(instruction: &Instruction) -> Result<LoweredInstr, &'static
             immediate(length, 63).ok_or("expected a clause length from 0 to 63")?;
             Ok(Clause)
         }
+        ("s_barrier_signal", [Operand::Imm(-1)]) => Ok(BarrierSignal),
+        ("s_barrier_wait", [Operand::Imm(-1)]) => Ok(BarrierWait),
+        ("s_barrier_signal" | "s_barrier_wait", [_]) => Err("expected the workgroup barrier, -1"),
         ("s_delay_alu", []) => Ok(DelayAlu),
         ("s_endpgm", []) => Ok(EndPgm),
         (
@@ -209,6 +233,8 @@ fn lower_instruction(instruction: &Instruction) -> Result<LoweredInstr, &'static
             | "s_wait_dscnt"
             | "s_wait_kmcnt"
             | "s_wait_loadcnt_dscnt"
+            | "s_barrier_signal"
+            | "s_barrier_wait"
             | "s_clause"
             | "s_endpgm",
             _,
@@ -621,6 +647,34 @@ mod tests {
         assert_eq!(
             instruction_error(&wide),
             (1, "s_wait_loadcnt_dscnt".into(), reason)
+        );
+    }
+
+    #[test]
+    fn lowers_the_barrier_only_as_a_signal_directly_followed_by_its_wait() {
+        let with = |lines: &str| COPY.replace("v_lshlrev_b32_e32 v0, 2, v0", lines);
+        let error = |lines: &str| instruction_error(&with(lines));
+
+        let kernel = lower(&with("s_barrier_signal -1\n\ts_barrier_wait -1")).unwrap();
+        let pair = [BarrierSignal, BarrierWait];
+        assert_eq!(kernel.instructions.as_slice()[1..3], pair);
+
+        let unpaired = "expected s_barrier_signal directly followed by s_barrier_wait";
+        let signal = |reason| (1, "s_barrier_signal".to_string(), reason);
+        assert_eq!(error("s_barrier_signal -1"), signal(unpaired));
+        let apart = "s_barrier_signal -1\n\ts_clause 0x0\n\ts_barrier_wait -1";
+        assert_eq!(error(apart), signal(unpaired));
+        assert_eq!(
+            error("s_barrier_wait -1"),
+            (1, "s_barrier_wait".into(), unpaired)
+        );
+
+        // A named barrier, and gfx950's one-instruction barrier.
+        let named = "s_barrier_signal 1\n\ts_barrier_wait 1";
+        assert_eq!(error(named), signal("expected the workgroup barrier, -1"));
+        assert_eq!(
+            error("s_barrier"),
+            (1, "s_barrier".into(), "unsupported instruction")
         );
     }
 

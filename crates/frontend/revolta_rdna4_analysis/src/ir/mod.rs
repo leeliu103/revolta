@@ -243,6 +243,12 @@ pub enum LoweredInstr {
         dscnt: Option<u8>,
         kmcnt: Option<u8>,
     },
+    /// `s_barrier_signal -1`, the first half of the workgroup barrier. Lowering requires
+    /// `BarrierWait` directly behind it, where the barrier takes effect.
+    BarrierSignal,
+    /// `s_barrier_wait -1` behind its signal: waits until every wave of the workgroup that has
+    /// not exited reaches the barrier.
+    BarrierWait,
     /// `s_clause` groups the memory instructions behind it for the hardware; the grouping
     /// changes no modeled state.
     Clause,
@@ -269,6 +275,8 @@ impl LoweredInstr {
             Self::DsStore { .. } => "ds_store",
             Self::DsLoad { .. } => "ds_load",
             Self::WaitCnt { .. } => "s_wait",
+            Self::BarrierSignal => "s_barrier_signal",
+            Self::BarrierWait => "s_barrier_wait",
             Self::Clause => "s_clause",
             Self::DelayAlu => "s_delay_alu",
             Self::EndPgm => "s_endpgm",

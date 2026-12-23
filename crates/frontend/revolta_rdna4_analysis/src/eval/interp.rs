@@ -91,10 +91,32 @@ impl<'a> Interpreter<'a> {
                 if let Err(error) = self.step(wave, kernel) {
                     return Terminal::Aborted { wave, pc, error };
                 }
-            } else {
+            } else if !self.release_barrier() {
                 return Terminal::Completed;
             }
         }
+    }
+
+    /// Once every wave that has not exited waits at the barrier, make them ready; whether any
+    /// wave was released.
+    fn release_barrier(&mut self) -> bool {
+        let at_barrier = |state: &WaveState| state.status == Status::AtBarrier;
+        let exited = |state: &WaveState| state.status == Status::Exited;
+        let arrived = |state: &WaveState| at_barrier(state) || exited(state);
+
+        let all_arrived = self.waves.values().all(arrived);
+        let any_waiting = self.waves.values().any(at_barrier);
+        if !all_arrived || !any_waiting {
+            return false;
+        }
+
+        self.record_barrier_release();
+        for state in self.waves.values_mut() {
+            if at_barrier(state) {
+                state.status = Status::Ready;
+            }
+        }
+        true
     }
 
     fn next_ready(&self) -> Option<WaveId> {
@@ -121,8 +143,13 @@ impl<'a> Interpreter<'a> {
                 self.waves[wave].status = Status::Exited;
                 return Ok(());
             }
+            LoweredInstr::BarrierWait => {
+                self.record_barrier_arrival(wave, pc);
+                self.waves[wave].status = Status::AtBarrier;
+            }
             LoweredInstr::GlobalInv
             | LoweredInstr::WaitCnt { .. }
+            | LoweredInstr::BarrierSignal
             | LoweredInstr::Clause
             | LoweredInstr::DelayAlu => self.execute_scalar(wave, instruction)?,
             LoweredInstr::DsStore { .. } | LoweredInstr::DsLoad { .. } => {
@@ -169,6 +196,8 @@ impl<'a> Interpreter<'a> {
             LoweredInstr::GlobalInv
             | LoweredInstr::DsStore { .. }
             | LoweredInstr::DsLoad { .. }
+            | LoweredInstr::BarrierSignal
+            | LoweredInstr::BarrierWait
             | LoweredInstr::WaitCnt { .. }
             | LoweredInstr::Clause
             | LoweredInstr::DelayAlu
@@ -611,6 +640,44 @@ mod tests {
 
         assert_eq!(vgpr(&interp, 31, 1).unwrap(), "in[63]");
         assert_eq!(vgpr(&interp, 31, 2), Err(pending));
+    }
+
+    #[test]
+    fn waves_exchange_lds_words_across_the_barrier() {
+        let store = "global_store_b32 v0, v1, s[2:3]";
+        let exchange = |wait: &str| {
+            let lines = [
+                "v_xor_b32_e32 v2, 128, v0",
+                "ds_store_b32 v0, v1",
+                wait,
+                "s_barrier_signal -1",
+                "s_barrier_wait -1",
+                "ds_load_b32 v1, v2",
+                "s_wait_dscnt 0x0",
+                store,
+            ];
+            let source = COPY
+                .replace("group_segment_fixed_size 0", "group_segment_fixed_size 256")
+                .replace(store, &lines.join("\n\t"));
+            let kernel = lower(&source);
+            let mut interp = interpreter(&kernel, &arrays(64));
+            let terminal = interp.run(&kernel);
+
+            let (graph, outputs) = interp.finish(revolta_graph::Terminal::Completed);
+            let first = outputs.arena.display_expr(outputs.outputs[0].1[0].1);
+            let conclusion = revolta_graph::check_graph(&graph).conclusion();
+            (terminal, first, conclusion)
+        };
+
+        // Work-item 0 reads the word work-item 32 wrote, 128 bytes on.
+        let verified = revolta_graph::GraphConclusion::Verified;
+        let read = (Terminal::Completed, "in[32]".to_owned());
+        assert_eq!(exchange("s_wait_dscnt 0x0"), (read.0, read.1, verified));
+
+        // A store still in flight at the barrier races the other wave's load.
+        let (terminal, _, conclusion) = exchange("s_delay_alu instid0(VALU_DEP_1)");
+        let rejected = revolta_graph::GraphConclusion::Rejected;
+        assert_eq!((terminal, conclusion), (Terminal::Completed, rejected));
     }
 
     #[test]

@@ -81,7 +81,8 @@ impl Interpreter<'_> {
                 self.waves[wave].load_in_flight.push_back(Vec::new());
                 Ok(())
             }
-            LoweredInstr::Clause | LoweredInstr::DelayAlu => Ok(()),
+            // The barrier takes effect at the wait directly behind its signal.
+            LoweredInstr::BarrierSignal | LoweredInstr::Clause | LoweredInstr::DelayAlu => Ok(()),
             _ => Err(EvalError::UnsupportedInstruction),
         }
     }

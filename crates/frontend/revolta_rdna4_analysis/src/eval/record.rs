@@ -1,13 +1,13 @@
 //! Recording the execution into its event graph (`revolta_graph`), one graph thread per wave, in
-//! two sections: the issue of each DS instruction and the wait that completes it. Nothing here
-//! feeds back into execution.
+//! three sections: the issue of each DS instruction, the wait that completes it, and the
+//! workgroup barrier. Nothing here feeds back into execution.
 
 use std::collections::BTreeMap;
 
 use revolta_expr::arithmetic::same_value;
 use revolta_graph::{
-    AsyncOpId, Effect, Footprint, GenerationCounter, GroupWait, OrdinaryAccess, ProgramPoint,
-    Space, StoredValue, ThreadIdx,
+    AsyncOpId, BarrierArrivals, BarrierWait, Effect, Footprint, GenerationCounter, GroupWait,
+    OrdinaryAccess, ProgramPoint, Space, StoredValue, ThreadIdx,
 };
 
 use crate::ir::{InstrId, LoweredInstr, Vgpr};
@@ -181,6 +181,35 @@ impl Interpreter<'_> {
             keep_pending: outstanding as u32,
         };
         self.graph.group_wait(thread(wave), point(pc), wait, ops);
+    }
+}
+
+// ===== Record barrier =====
+// Each release is a generation of the workgroup barrier that the waves gather into and are
+// scattered from; each `s_endpgm` ends its wave's program order.
+
+/// The workgroup's barrier, `-1` in RDNA 4's barrier instructions, recorded as named barrier 0.
+const WORKGROUP_BARRIER: u8 = 0;
+
+impl Interpreter<'_> {
+    /// `wave` arrives at the workgroup barrier at `pc` and waits in its forming generation.
+    pub(super) fn record_barrier_arrival(&mut self, wave: WaveId, pc: InstrId) {
+        let arrivals = BarrierArrivals::AllThreads;
+        let wait = BarrierWait::Blocking;
+        self.graph.barrier_arrive(
+            thread(wave),
+            point(pc),
+            WORKGROUP_BARRIER,
+            GenerationCounter::Reusable,
+            arrivals,
+            wait,
+        );
+    }
+
+    /// The barrier fires: every exited wave counts as arrived, the generation completes, and its
+    /// waiting waves resume.
+    pub(super) fn record_barrier_release(&mut self) {
+        self.graph.barrier_fire(WORKGROUP_BARRIER);
     }
 
     /// `wave` ends at `pc`: nothing follows in its program order.
