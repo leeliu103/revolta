@@ -78,8 +78,20 @@ pub enum ScalarOp32 {
     MaxI32,
     /// Unsigned maximum; SCC is whether src0 > src1, as for `MaxI32`.
     MaxU32,
-    /// SCC is whether the result is nonzero, as for `LShrB32`.
+    /// SCC is whether the result is nonzero, as for every op down to `LShrB32`.
     AndB32,
+    OrB32,
+    XorB32,
+    /// `src0 & !src1`.
+    AndN2B32,
+    /// `src0 | !src1`.
+    OrN2B32,
+    /// `!(src0 & src1)`.
+    NandB32,
+    /// `!(src0 | src1)`.
+    NorB32,
+    /// `!(src0 ^ src1)`.
+    XnorB32,
     /// The logical `src0 >> src1`, using the count's low five bits.
     LShrB32,
     /// `SCC ? src0 : src1`; SCC is unchanged.

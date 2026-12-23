@@ -173,6 +173,13 @@ fn lower_instruction(
             dst: sgpr(dst).ok_or("expected one destination SGPR")?,
             src: scalar_source(src).ok_or("expected an SGPR or a 32-bit constant source")?,
         }),
+        // NOT shares XOR's concrete-word evaluation and nonzero-result SCC rule.
+        ("s_not_b32", [dst, src]) => Ok(ScalarOp32 {
+            op: ir::ScalarOp32::XorB32,
+            dst: sgpr(dst).ok_or("expected one destination SGPR")?,
+            src0: scalar_source(src).ok_or("expected an SGPR or a 32-bit constant source")?,
+            src1: ScalarSrc::Const(u32::MAX),
+        }),
         ("s_add_co_i32", operands) => lower_scalar_op32(ir::ScalarOp32::AddI32, operands),
         ("s_sub_co_i32", operands) => lower_scalar_op32(ir::ScalarOp32::SubI32, operands),
         ("s_sub_co_u32", operands) => lower_scalar_op32(ir::ScalarOp32::SubU32, operands),
@@ -184,6 +191,13 @@ fn lower_instruction(
         ("s_max_i32", operands) => lower_scalar_op32(ir::ScalarOp32::MaxI32, operands),
         ("s_max_u32", operands) => lower_scalar_op32(ir::ScalarOp32::MaxU32, operands),
         ("s_and_b32", operands) => lower_scalar_op32(ir::ScalarOp32::AndB32, operands),
+        ("s_or_b32", operands) => lower_scalar_op32(ir::ScalarOp32::OrB32, operands),
+        ("s_xor_b32", operands) => lower_scalar_op32(ir::ScalarOp32::XorB32, operands),
+        ("s_and_not1_b32", operands) => lower_scalar_op32(ir::ScalarOp32::AndN2B32, operands),
+        ("s_or_not1_b32", operands) => lower_scalar_op32(ir::ScalarOp32::OrN2B32, operands),
+        ("s_nand_b32", operands) => lower_scalar_op32(ir::ScalarOp32::NandB32, operands),
+        ("s_nor_b32", operands) => lower_scalar_op32(ir::ScalarOp32::NorB32, operands),
+        ("s_xnor_b32", operands) => lower_scalar_op32(ir::ScalarOp32::XnorB32, operands),
         ("s_lshr_b32", operands) => lower_scalar_op32(ir::ScalarOp32::LShrB32, operands),
         ("s_cselect_b32", operands) => lower_scalar_op32(ir::ScalarOp32::CSelectB32, operands),
         ("s_or_b64", operands) => lower_scalar_op64(ir::ScalarOp64::OrB64, operands),
@@ -399,6 +413,7 @@ fn lower_instruction(
             | "s_load_b512"
             | "s_movk_i32"
             | "s_mov_b32"
+            | "s_not_b32"
             | "s_cbranch_scc0"
             | "s_cbranch_scc1"
             | "global_load_b32"
@@ -1520,6 +1535,36 @@ mod tests {
         assert_eq!(op("s_min_i32 s2, s4, s5"), ir::ScalarOp32::MinI32);
         assert_eq!(op("s_min_u32 s2, s4, s5"), ir::ScalarOp32::MinU32);
         assert_eq!(op("s_max_u32 s2, s4, s5"), ir::ScalarOp32::MaxU32);
+    }
+
+    #[test]
+    fn lowers_the_scalar_bitwise_operations() {
+        let with = |line: &str| COPY.replace("v_lshlrev_b32_e32 v0, 2, v0", line);
+        let lowered = |line: &str| lower(&with(line)).unwrap().instructions.as_slice()[1].clone();
+        let op = |mnemonic: &str| match lowered(&format!("{mnemonic} s2, s4, s5")) {
+            ScalarOp32 { op, .. } => op,
+            other => panic!("expected a scalar operation, not {other:?}"),
+        };
+
+        assert_eq!(op("s_or_b32"), ir::ScalarOp32::OrB32);
+        assert_eq!(op("s_xor_b32"), ir::ScalarOp32::XorB32);
+        assert_eq!(op("s_and_not1_b32"), ir::ScalarOp32::AndN2B32);
+        assert_eq!(op("s_or_not1_b32"), ir::ScalarOp32::OrN2B32);
+        assert_eq!(op("s_nand_b32"), ir::ScalarOp32::NandB32);
+        assert_eq!(op("s_nor_b32"), ir::ScalarOp32::NorB32);
+        assert_eq!(op("s_xnor_b32"), ir::ScalarOp32::XnorB32);
+
+        // A NOT is the XOR with all ones.
+        let not = ScalarOp32 {
+            op: ir::ScalarOp32::XorB32,
+            dst: Sgpr(2),
+            src0: ScalarSrc::Sgpr(Sgpr(4)),
+            src1: ScalarSrc::Const(u32::MAX),
+        };
+        assert_eq!(lowered("s_not_b32 s2, s4"), not);
+        let two_sources = instruction_error(&with("s_not_b32 s2, s4, s5"));
+        let count = "unsupported operand count";
+        assert_eq!(two_sources, (1, "s_not_b32".into(), count));
     }
 
     #[test]

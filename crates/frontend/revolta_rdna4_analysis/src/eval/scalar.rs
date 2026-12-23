@@ -276,6 +276,13 @@ fn scalar_op32(
         }
         ScalarOp32::MaxU32 => (a.max(b), Some(a > b)),
         ScalarOp32::AndB32 => scc_if_nonzero(a & b),
+        ScalarOp32::OrB32 => scc_if_nonzero(a | b),
+        ScalarOp32::XorB32 => scc_if_nonzero(a ^ b),
+        ScalarOp32::AndN2B32 => scc_if_nonzero(a & !b),
+        ScalarOp32::OrN2B32 => scc_if_nonzero(a | !b),
+        ScalarOp32::NandB32 => scc_if_nonzero(!(a & b)),
+        ScalarOp32::NorB32 => scc_if_nonzero(!(a | b)),
+        ScalarOp32::XnorB32 => scc_if_nonzero(!(a ^ b)),
         ScalarOp32::LShrB32 => scc_if_nonzero(a >> (b & 31)),
         ScalarOp32::CSelectB32 => (if registers.read_scc()? { a } else { b }, None),
     })
@@ -336,6 +343,32 @@ mod tests {
         // No instruction has written the SCC a select reads.
         let select = compute(ScalarOp32::CSelectB32, 1, 2);
         assert_eq!(select, Err(EvalError::UninitializedScc));
+    }
+
+    #[test]
+    fn computes_bitwise_words_and_scc() {
+        let registers = WaveRegisters::default();
+        let compute = |op, a, b| scalar_op32(&registers, op, a, b);
+        let results = [
+            (ScalarOp32::OrB32, 0b1110),
+            (ScalarOp32::XorB32, 0b0110),
+            (ScalarOp32::AndN2B32, 0b0100),
+            (ScalarOp32::OrN2B32, !0b0010),
+            (ScalarOp32::NandB32, !0b1000),
+            (ScalarOp32::NorB32, !0b1110),
+            (ScalarOp32::XnorB32, !0b0110),
+        ];
+        for (op, value) in results {
+            assert_eq!(
+                compute(op, 0b1100, 0b1010),
+                Ok((value, Some(true))),
+                "{op:?}"
+            );
+        }
+
+        // The NOT of all ones is zero, which clears SCC.
+        let not = compute(ScalarOp32::XorB32, u32::MAX, u32::MAX);
+        assert_eq!(not, Ok((0, Some(false))));
     }
 
     #[test]
