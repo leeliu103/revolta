@@ -183,6 +183,14 @@ pub enum BinOp {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UnaryOp {
     Mov32,
+    /// The i32 source as an f32.
+    CvtF32I32,
+    /// The u32 source as an f32.
+    CvtF32U32,
+    /// The f32 source truncated toward zero and clamped to the i32 range.
+    CvtI32F32,
+    /// The f32 source truncated toward zero and clamped to the u32 range.
+    CvtU32F32,
     /// `2^src`.
     Exp2F32,
 }

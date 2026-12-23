@@ -1,8 +1,10 @@
 //! Vector ALU arithmetic: the value of a binary operation in one lane.
 
 use revolta_expr::arithmetic::encoding::FloatFormat;
-use revolta_expr::arithmetic::{compare, exponent, select};
-use revolta_expr::symbolic_full::{self, ExprArena, ExprId, Type, Width};
+use revolta_expr::arithmetic::{compare, convert, exponent, select};
+use revolta_expr::symbolic_full::{
+    self, ExprArena, ExprId, ExprNode, IntegerRounding, Real, Type, Width,
+};
 
 use crate::ir::{BinOp, CmpOp, DualHalf, LaneMask, TernaryOp, UnaryOp, Vgpr, Vop3Src};
 
@@ -13,6 +15,7 @@ use super::word_select::{is_word, select_words, word_select};
 const F32: Type = Type::Float(Width(32));
 const B32: Type = Type::Bits(Width(32));
 const U32: Type = Type::Int(symbolic_full::Signedness::Unsigned, Width(32));
+const I32: Type = Type::Int(symbolic_full::Signedness::Signed, Width(32));
 
 enum OperandType {
     Word,
@@ -280,16 +283,37 @@ pub(super) fn evaluate_unary_op(
         OperandType::F32 => registers.read_f32_src(arena, lane, src)?,
     };
 
+    let non_symbolic_word =
+        |arena: &ExprArena| concrete_word(arena, a).ok_or(EvalError::SymbolicWord { lane });
+
     Ok(match op {
         UnaryOp::Mov32 => a,
+        UnaryOp::CvtF32I32 => {
+            let value = Real::from_i64(i64::from(non_symbolic_word(arena)? as i32));
+            arena.real(value)
+        }
+        UnaryOp::CvtF32U32 => {
+            let value = Real::from_i64(i64::from(non_symbolic_word(arena)?));
+            arena.real(value)
+        }
+        UnaryOp::CvtI32F32 => match (truncate_to_i32(arena, a), arena.value_node(a)) {
+            (Some(truncated), _) => arena.int(i64::from(truncated as u32)),
+            // A rounded real is an integer already: kept as a symbolic i32 for `v_ldexp_f32`.
+            (None, &ExprNode::RoundEven(x)) => arena.round_even(I32, x),
+            (None, _) => return Err(EvalError::SymbolicWord { lane }),
+        },
+        UnaryOp::CvtU32F32 => {
+            let truncated = truncate_to_u32(arena, a).ok_or(EvalError::SymbolicWord { lane })?;
+            arena.int(i64::from(truncated))
+        }
         UnaryOp::Exp2F32 => arena.exp2(F32, a),
     })
 }
 
 fn unary_operand_type(op: UnaryOp) -> OperandType {
     match op {
-        UnaryOp::Mov32 => OperandType::Word,
-        UnaryOp::Exp2F32 => OperandType::F32,
+        UnaryOp::Mov32 | UnaryOp::CvtF32I32 | UnaryOp::CvtF32U32 => OperandType::Word,
+        UnaryOp::CvtI32F32 | UnaryOp::CvtU32F32 | UnaryOp::Exp2F32 => OperandType::F32,
     }
 }
 
@@ -345,6 +369,18 @@ fn concrete_words<const N: usize>(
         *word = concrete_word(arena, value).ok_or(EvalError::SymbolicWord { lane })?;
     }
     Ok(words)
+}
+
+/// A concrete real truncated toward zero and clamped to the u32 range; `None` when symbolic.
+fn truncate_to_u32(arena: &ExprArena, value: ExprId) -> Option<u32> {
+    convert::to_integer(arena, value, IntegerRounding::TowardZero, U32)
+        .map(|n| u32::try_from(n).expect("saturated to the u32 range"))
+}
+
+/// A concrete real truncated toward zero and clamped to the i32 range; `None` when symbolic.
+fn truncate_to_i32(arena: &ExprArena, value: ExprId) -> Option<i32> {
+    convert::to_integer(arena, value, IntegerRounding::TowardZero, I32)
+        .map(|n| i32::try_from(n).expect("saturated to the i32 range"))
 }
 
 /// The low 32 bits of a concrete integer result.
@@ -707,6 +743,84 @@ mod tests {
 
         let nan = EvalError::InvalidFloatConstant(0x7fc0_0000);
         assert_eq!(power(Vop3Src::Inline(0x7fc0_0000)), Err(nan));
+    }
+
+    #[test]
+    fn converts_a_word_to_a_float_as_signed_or_unsigned() {
+        let mut arena = ExprArena::new();
+        let name = arena.intern_string("a");
+        let element = arena.input_element(name, 4);
+        let word = arena.int(0xffff_e000);
+        let mut registers = WaveRegisters::default();
+        registers.write_vgpr(3, Vgpr(1), element).unwrap();
+        registers.write_sgpr(Sgpr(4), word).unwrap();
+
+        let mut convert = |op, src| {
+            let result = evaluate_unary_op(&mut arena, &registers, 3, op, src);
+            result.map(|value| arena.display_expr(value))
+        };
+        let (literal, scalar) = (Vop3Src::Inline(0xffff_e000), Vop3Src::Sgpr(Sgpr(4)));
+        assert_eq!(convert(UnaryOp::CvtF32I32, literal).unwrap(), "-8192");
+        assert_eq!(convert(UnaryOp::CvtF32U32, literal).unwrap(), "4294959104");
+        assert_eq!(convert(UnaryOp::CvtF32I32, scalar).unwrap(), "-8192");
+        assert_eq!(convert(UnaryOp::CvtF32U32, scalar).unwrap(), "4294959104");
+
+        let symbolic = Err(EvalError::SymbolicWord { lane: 3 });
+        assert_eq!(
+            convert(UnaryOp::CvtF32I32, Vop3Src::Vgpr(Vgpr(1))),
+            symbolic
+        );
+        assert_eq!(
+            convert(UnaryOp::CvtF32U32, Vop3Src::Vgpr(Vgpr(1))),
+            symbolic
+        );
+    }
+
+    #[test]
+    fn truncates_a_float_toward_zero_and_clamps_it() {
+        let mut arena = ExprArena::new();
+        let registers = WaveRegisters::default();
+        let mut convert = |op, bits| {
+            let src = Vop3Src::Inline(bits);
+            let result = evaluate_unary_op(&mut arena, &registers, 3, op, src).unwrap();
+            arena.as_int_const(result)
+        };
+
+        // -15.5, then 2^31, -2^31 and +inf at the bounds of the i32 range.
+        assert_eq!(convert(UnaryOp::CvtI32F32, 0xc178_0000), Some(0xffff_fff1));
+        assert_eq!(convert(UnaryOp::CvtI32F32, 0x4f00_0000), Some(0x7fff_ffff));
+        assert_eq!(convert(UnaryOp::CvtI32F32, 0xcf00_0000), Some(0x8000_0000));
+        assert_eq!(convert(UnaryOp::CvtI32F32, 0x7f80_0000), Some(0x7fff_ffff));
+
+        // -15.5, 15.5, 2^31, then 2^32 and +inf at the upper bound of the u32 range.
+        assert_eq!(convert(UnaryOp::CvtU32F32, 0xc178_0000), Some(0));
+        assert_eq!(convert(UnaryOp::CvtU32F32, 0x4178_0000), Some(15));
+        assert_eq!(convert(UnaryOp::CvtU32F32, 0x4f00_0000), Some(0x8000_0000));
+        assert_eq!(convert(UnaryOp::CvtU32F32, 0x4f80_0000), Some(0xffff_ffff));
+        assert_eq!(convert(UnaryOp::CvtU32F32, 0x7f80_0000), Some(0xffff_ffff));
+    }
+
+    #[test]
+    fn a_symbolic_float_has_no_integer_unless_it_is_rounded() {
+        let mut arena = ExprArena::new();
+        let name = arena.intern_string("a");
+        let element = arena.input_element(name, 4);
+        let rounded = arena.round_even(F32, element);
+        let mut registers = WaveRegisters::default();
+        registers.write_vgpr(3, Vgpr(1), element).unwrap();
+        registers.write_vgpr(3, Vgpr(2), rounded).unwrap();
+
+        let mut convert = |op, reg| {
+            let src = Vop3Src::Vgpr(Vgpr(reg));
+            let result = evaluate_unary_op(&mut arena, &registers, 3, op, src);
+            result.map(|value| arena.display_expr(value))
+        };
+        let symbolic = Err(EvalError::SymbolicWord { lane: 3 });
+        assert_eq!(convert(UnaryOp::CvtI32F32, 1), symbolic);
+        assert_eq!(convert(UnaryOp::CvtU32F32, 1), symbolic);
+
+        assert_eq!(convert(UnaryOp::CvtI32F32, 2).unwrap(), "rint(a[4])");
+        assert_eq!(convert(UnaryOp::CvtU32F32, 2), symbolic);
     }
 
     #[test]
