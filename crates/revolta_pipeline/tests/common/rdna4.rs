@@ -6,11 +6,56 @@ use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
 use revolta_expr::SymbolicOutputs;
-use revolta_graph::{GraphConclusion, check_graph};
+use revolta_graph::{GraphConclusion, GraphReport, check_graph};
 use revolta_rdna4_analysis::frontend::parse::parse_kernel;
 use revolta_rdna4_analysis::{
     AnalysisError, AnalysisResult, ArrayDef, ArrayKind, Terminal, WorkgroupLaunch, analyze,
 };
+
+/// The source text of the RDNA 4 test kernel `tests/rdna4/<name>.s`.
+#[allow(unused_macros)]
+macro_rules! rdna4_fixture {
+    ($name:literal) => {
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/rdna4/",
+            $name,
+            ".s"
+        ))
+    };
+}
+#[allow(unused_imports)]
+pub(crate) use rdna4_fixture;
+
+/// One RDNA 4 kernel through the analysis stage and the graph branch.
+pub struct Rdna4Checked {
+    pub analysis: AnalysisResult,
+    pub report: GraphReport,
+}
+
+/// Run `kernel` of `source` (the fixture `file`) on a workgroup of `workitems` work-items along
+/// X, with `kernarg` as its argument buffer, then check its graph; panics if the run cannot
+/// start.
+pub fn check_rdna4(
+    file: &str,
+    source: &str,
+    kernel: &str,
+    workitems: u32,
+    kernarg: &[u8],
+    arrays: &[ArrayDef],
+) -> Rdna4Checked {
+    let launch = WorkgroupLaunch {
+        kernarg_address: KERNARG_ADDRESS,
+        workgroup_size: (workitems, 1, 1),
+        workgroup_id: (0, 0, 0),
+        grid_size: (1, 1, 1),
+    };
+    let parsed = parse_kernel(source, kernel).unwrap_or_else(|e| panic!("{file}: {e}"));
+    let analysis = analyze(&parsed, &launch, kernarg, arrays)
+        .unwrap_or_else(|e| panic!("{file}: analysis cannot start: {e}"));
+    let report = check_graph(&analysis.graph);
+    Rdna4Checked { analysis, report }
+}
 
 const KERNARG_ADDRESS: u64 = 0x1000;
 pub const WORKITEMS: u32 = 64;
