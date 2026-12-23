@@ -80,6 +80,9 @@ fn operand(text: &str) -> Option<Operand> {
     if text == "vcc_lo" {
         return Some(Operand::VccLo);
     }
+    if text == "null" {
+        return Some(Operand::Null);
+    }
     if let Some(index) = text.strip_prefix("ttmp") {
         let index = index.parse().ok().filter(|index| *index < 16)?;
         return Some(Operand::Ttmp(index));
@@ -293,6 +296,16 @@ mod tests {
         let operands = [Operand::VccLo, Operand::Imm(0xc2fc_0000), vgpr(1)];
         let compare = instr("v_cmp_gt_f32_e32", &operands);
         assert_eq!(kernel.instructions[1], compare);
+    }
+
+    #[test]
+    fn parses_the_null_register() {
+        let shift = "v_lshlrev_b32_e32 v0, 2, v0";
+        let source = COPY.replace(shift, "v_add_co_u32 v1, null, v0, 4");
+        let kernel = parse_kernel(&source, "copy").unwrap();
+
+        let operands = [vgpr(1), Operand::Null, vgpr(0), Operand::Imm(4)];
+        assert_eq!(kernel.instructions[1], instr("v_add_co_u32", &operands));
     }
 
     #[test]

@@ -40,6 +40,8 @@ pub enum Operand {
     Ttmp(u8),
     /// The low half of the vector condition code: one bit per lane of a 32-lane wave.
     VccLo,
+    /// The `null` register: what an instruction writes to it is discarded.
+    Null,
     /// An integer literal.
     Imm(i64),
     /// One of the inline float constants ±0.5, ±1.0, ±2.0 and ±4.0, as its f32 bits.

@@ -5,7 +5,7 @@ use revolta_expr::FullOutputs;
 use revolta_expr::symbolic_full::{ExprArena, ExprId, Type, Width};
 use revolta_graph::{EventGraph, GraphBuilder, Provenance};
 
-use crate::ir::{InstrId, LaneMask, LoweredInstr, LoweredKernel};
+use crate::ir::{CarryOp, InstrId, LaneMask, LoweredInstr, LoweredKernel, Vgpr, Vop3Src};
 
 use super::EvalError;
 use super::arithm::{
@@ -17,7 +17,7 @@ use super::global::{ArrayDef, GlobalMemory};
 use super::launch::{WorkgroupLaunch, initialize_waves};
 use super::lds::Lds;
 use super::scalar::KernargBuffer;
-use super::wave::{LANES, Status, WaveId, WaveRegisters, WaveState};
+use super::wave::{LANES, Status, WaveId, WaveRegisters, WaveState, concrete_word};
 
 /// The selected workgroup's symbolic state: one `WaveState` per wave, holding registers whose
 /// values are expressions of `arena`, plus the execution's event graph.
@@ -171,6 +171,7 @@ impl<'a> Interpreter<'a> {
             | LoweredInstr::CmpE64 { .. }
             | LoweredInstr::CndMask32 { .. }
             | LoweredInstr::CndMask32E64 { .. }
+            | LoweredInstr::CarryOp32 { .. }
             | LoweredInstr::FmaF32 { .. }
             | LoweredInstr::FmacF32 { .. }
             | LoweredInstr::Dual { .. }
@@ -198,6 +199,14 @@ impl<'a> Interpreter<'a> {
             } => self.write_comparison(wave, *dst, |arena, registers, lane| {
                 evaluate_cmp_e64(arena, registers, lane, *op, *src0, *src1)
             }),
+            LoweredInstr::CarryOp32 {
+                op,
+                dst,
+                carry_out,
+                src0,
+                src1,
+                carry_in,
+            } => self.execute_carry_op(wave, *op, *dst, *carry_out, *src0, *src1, *carry_in),
             LoweredInstr::BinOp { .. }
             | LoweredInstr::UnaryOp { .. }
             | LoweredInstr::TernaryOp { .. }
@@ -248,6 +257,50 @@ impl<'a> Interpreter<'a> {
             .map(|lane| evaluate(&mut self.arena, registers, lane))
             .collect::<Result<Vec<_>, _>>()?;
         registers.write_lane_mask(&mut self.arena, dst, &conditions)
+    }
+
+    /// Every lane's sources and carry in are read before `dst` or `carry_out` is written, since
+    /// either may overlap a source.
+    #[allow(clippy::too_many_arguments)]
+    fn execute_carry_op(
+        &mut self,
+        wave: WaveId,
+        op: CarryOp,
+        dst: Vgpr,
+        carry_out: Option<LaneMask>,
+        src0: Vop3Src,
+        src1: Vop3Src,
+        carry_in: Option<LaneMask>,
+    ) -> Result<(), EvalError> {
+        let registers = &mut self.waves[wave].registers;
+        let mut results = Vec::with_capacity(LANES);
+        for lane in 0..LANES {
+            let a = registers.read_src(&mut self.arena, lane, src0)?;
+            let b = registers.read_src(&mut self.arena, lane, src1)?;
+            let word =
+                |value| concrete_word(&self.arena, value).ok_or(EvalError::SymbolicWord { lane });
+            let (a, b) = (word(a)?, word(b)?);
+            let carry = match carry_in {
+                Some(mask) => {
+                    let condition = registers.read_lane_condition(&mut self.arena, lane, mask)?;
+                    self.arena
+                        .as_bool(condition)
+                        .ok_or(EvalError::SymbolicWord { lane })?
+                }
+                None => false,
+            };
+            results.push(op.apply(a, b, carry));
+        }
+        let mut carries = Vec::with_capacity(LANES);
+        for (lane, &(value, carry)) in results.iter().enumerate() {
+            let value = self.arena.int(i64::from(value));
+            registers.write_vgpr(lane, dst, value)?;
+            carries.push(self.arena.bool_val(carry));
+        }
+        match carry_out {
+            Some(mask) => registers.write_lane_mask(&mut self.arena, mask, &carries),
+            None => Ok(()),
+        }
     }
 
     /// Execute one instruction for a lane of `wave` selected by the caller.
@@ -484,6 +537,47 @@ mod tests {
         // The shift read the 100 that the move replaced; the two moves swapped their registers.
         assert_eq!([value(10), value(11)], [Some(5), Some(400)]);
         assert_eq!([value(20), value(21)], [Some(0x222), Some(0x111)]);
+    }
+
+    #[test]
+    fn a_carry_out_feeds_the_high_word_of_a_64_bit_sum() {
+        // v0 is the work-item id: 32 in lane 0 of the second wave, 40 in lane 8.
+        let lines = [
+            "v_add_co_u32 v10, s4, 0xffffffd8, v0",
+            "v_add_co_ci_u32_e64 v11, null, 5, 0, s4",
+            "v_sub_co_u32 v12, vcc_lo, v0, 40",
+            "v_subrev_co_ci_u32_e32 v13, vcc_lo, v0, v0, vcc_lo",
+        ];
+        let kernel = lower(&COPY.replace("v_lshlrev_b32_e32 v0, 2, v0", &lines.join("\n\t")));
+        let mut interp = interpreter(&kernel, &[]);
+
+        run(&mut interp, &kernel, &[1, 2, 3, 4]).unwrap();
+        let registers = &interp.waves[WAVE].registers;
+        let value = |lane, reg| {
+            let word = registers.read_vgpr(lane, Vgpr(reg)).unwrap();
+            interp.arena.as_int_const(word)
+        };
+
+        // The sum carries from lane 8 on; the difference borrows below it.
+        let carries = registers.read_sgpr_word(&interp.arena, Sgpr(4));
+        assert_eq!(carries, Ok(0xffff_ff00));
+        assert_eq!([value(0, 10), value(8, 10)], [Some(0xffff_fff8), Some(0)]);
+        assert_eq!([value(0, 11), value(8, 11)], [Some(5), Some(6)]);
+        assert_eq!([value(0, 12), value(8, 12)], [Some(0xffff_fff8), Some(0)]);
+        assert_eq!([value(0, 13), value(8, 13)], [Some(0xffff_ffff), Some(0)]);
+    }
+
+    #[test]
+    fn a_carry_operation_needs_concrete_words() {
+        let add = "v_add_co_u32 v2, vcc_lo, v1, v0";
+        let source = COPY.replace("global_store_b32 v0, v1, s[2:3]", add);
+
+        let aborted = Terminal::Aborted {
+            wave: WaveId(0),
+            pc: InstrId(5),
+            error: EvalError::SymbolicWord { lane: 0 },
+        };
+        assert_eq!(run_kernel(&source, 64).0, aborted);
     }
 
     #[test]

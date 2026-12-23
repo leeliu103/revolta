@@ -209,6 +209,33 @@ pub enum TernaryOp {
     AddLShl32,
 }
 
+/// A 32-bit vector add or subtract with a carry (or borrow) out, and for `Addc`, `Subb` and
+/// `SubbRev` a carry in; `Rev` operations subtract `src0` from `src1`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CarryOp {
+    Add,
+    Addc,
+    Sub,
+    Subb,
+    SubRev,
+    SubbRev,
+}
+
+impl CarryOp {
+    /// The result word and the carry out, over concrete words.
+    pub fn apply(self, a: u32, b: u32, carry_in: bool) -> (u32, bool) {
+        let (a, b, c) = (u64::from(a), u64::from(b), u64::from(carry_in));
+        match self {
+            Self::Add | Self::Addc => {
+                let sum = a + b + c;
+                (sum as u32, sum >> 32 != 0)
+            }
+            Self::Sub | Self::Subb => (a.wrapping_sub(b + c) as u32, b + c > a),
+            Self::SubRev | Self::SubbRev => (b.wrapping_sub(a + c) as u32, a + c > b),
+        }
+    }
+}
+
 /// One half of a dual instruction: an operation and the VGPR it writes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DualHalf {
@@ -313,6 +340,16 @@ pub enum LoweredInstr {
         src1: Vop3Src,
         mask: LaneMask,
     },
+    /// `dst = op(src0, src1, carry_in)` over concrete words in each lane, its carry out in
+    /// `carry_out`; `None` for `null`, which discards it.
+    CarryOp32 {
+        op: CarryOp,
+        dst: Vgpr,
+        carry_out: Option<LaneMask>,
+        src0: Vop3Src,
+        src1: Vop3Src,
+        carry_in: Option<LaneMask>,
+    },
     /// `dst = src0 * src1 + src2`.
     FmaF32 {
         dst: Vgpr,
@@ -397,6 +434,7 @@ impl LoweredInstr {
             Self::LdexpF32 { .. } => "v_ldexp_f32",
             Self::CndMask32 { .. } => "v_cndmask_b32",
             Self::CndMask32E64 { .. } => "v_cndmask_b32 (e64)",
+            Self::CarryOp32 { .. } => "vector add/sub with carry",
             Self::FmaF32 { .. } => "v_fma_f32",
             Self::FmacF32 { .. } => "v_fmac_f32",
             Self::Dual { .. } => "vector op (dual)",

@@ -211,6 +211,18 @@ fn lower_instruction(instruction: &Instruction) -> Result<LoweredInstr, &'static
         ("v_exp_f32_e32", operands) => lower_unary_op(ir::UnaryOp::Exp2F32, operands),
         ("v_rcp_f32_e32", operands) => lower_unary_op(ir::UnaryOp::RcpF32, operands),
         ("v_add_lshl_u32", operands) => lower_ternary_op(ir::TernaryOp::AddLShl32, operands),
+        (
+            opcode @ ("v_add_co_u32"
+            | "v_sub_co_u32"
+            | "v_subrev_co_u32"
+            | "v_add_co_ci_u32_e32"
+            | "v_add_co_ci_u32_e64"
+            | "v_sub_co_ci_u32_e32"
+            | "v_sub_co_ci_u32_e64"
+            | "v_subrev_co_ci_u32_e32"
+            | "v_subrev_co_ci_u32_e64"),
+            operands,
+        ) => lower_carry_op(opcode, operands),
         ("v_fma_f32", [dst, src0, src1, src2]) => Ok(FmaF32 {
             dst: vgpr(dst).ok_or("expected one destination VGPR")?,
             src0: bin_op_source(src0)
@@ -374,6 +386,50 @@ fn scalar_source(operand: &Operand) -> Option<ScalarSrc> {
     constant(operand)
         .map(ScalarSrc::Const)
         .or_else(|| scalar_register(operand).map(ScalarSrc::Sgpr))
+}
+
+/// `dst, carry_out, src0, src1[, carry_in]`; the e32 encoding's carries are VCC, and the other
+/// encoding may discard its carry out in `null`.
+fn lower_carry_op(opcode: &str, operands: &[Operand]) -> Result<LoweredInstr, &'static str> {
+    let name = opcode.trim_end_matches("_e32").trim_end_matches("_e64");
+    let op = match name {
+        "v_add_co_u32" => ir::CarryOp::Add,
+        "v_add_co_ci_u32" => ir::CarryOp::Addc,
+        "v_sub_co_u32" => ir::CarryOp::Sub,
+        "v_sub_co_ci_u32" => ir::CarryOp::Subb,
+        "v_subrev_co_u32" => ir::CarryOp::SubRev,
+        "v_subrev_co_ci_u32" => ir::CarryOp::SubbRev,
+        _ => return Err(UNKNOWN_OPCODE),
+    };
+    let takes_carry = matches!(
+        op,
+        ir::CarryOp::Addc | ir::CarryOp::Subb | ir::CarryOp::SubbRev
+    );
+    let (dst, carry_out, src0, src1, carry_in) = match (operands, takes_carry) {
+        ([dst, carry_out, src0, src1], false) => (dst, carry_out, src0, src1, None),
+        ([dst, carry_out, src0, src1, carry_in], true) => {
+            (dst, carry_out, src0, src1, Some(carry_in))
+        }
+        _ => return Err("unsupported operand count"),
+    };
+    let e32 = opcode.ends_with("_e32");
+    let mask = |operand: &Operand| match (e32, operand) {
+        (true, Operand::VccLo) => Ok(LaneMask::Vcc),
+        (true, _) => Err("expected vcc_lo as an e32 carry"),
+        (false, _) => lane_mask(operand).ok_or("expected vcc_lo or an SGPR as a carry"),
+    };
+    let carry_out = match (e32, carry_out) {
+        (false, Operand::Null) => None,
+        _ => Some(mask(carry_out)?),
+    };
+    Ok(LoweredInstr::CarryOp32 {
+        op,
+        dst: vgpr(dst).ok_or("expected one destination VGPR")?,
+        carry_out,
+        src0: bin_op_source(src0).ok_or("expected a VGPR, an SGPR or a constant first source")?,
+        src1: bin_op_source(src1).ok_or("expected a VGPR, an SGPR or a constant second source")?,
+        carry_in: carry_in.map(mask).transpose()?,
+    })
 }
 
 fn lower_bin_op(op: ir::BinOp, operands: &[Operand]) -> Result<LoweredInstr, &'static str> {
@@ -993,6 +1049,50 @@ mod tests {
         assert_eq!(on_sgpr, (1, opcode(), "expected vcc_lo"));
         let scalar = error("v_cndmask_b32_e32 v1, v1, s3, vcc_lo");
         assert_eq!(scalar, (1, opcode(), "expected one VGPR second source"));
+    }
+
+    #[test]
+    fn lowers_an_add_with_carry() {
+        let with = |line: &str| COPY.replace("v_lshlrev_b32_e32 v0, 2, v0", line);
+        let lowered = |line: &str| lower(&with(line)).unwrap().instructions.as_slice()[1].clone();
+
+        let low = CarryOp32 {
+            op: ir::CarryOp::Add,
+            dst: Vgpr(0),
+            carry_out: Some(LaneMask::Sgpr(Sgpr(4))),
+            src0: Vop3Src::Sgpr(Sgpr(0)),
+            src1: Vop3Src::Vgpr(Vgpr(2)),
+            carry_in: None,
+        };
+        assert_eq!(lowered("v_add_co_u32 v0, s4, s0, v2"), low);
+
+        // `null` discards the carry out.
+        let high = CarryOp32 {
+            op: ir::CarryOp::Addc,
+            dst: Vgpr(1),
+            carry_out: None,
+            src0: Vop3Src::Sgpr(Sgpr(1)),
+            src1: Vop3Src::Inline(0),
+            carry_in: Some(LaneMask::Sgpr(Sgpr(4))),
+        };
+        assert_eq!(lowered("v_add_co_ci_u32_e64 v1, null, s1, 0, s4"), high);
+    }
+
+    #[test]
+    fn an_e32_carry_is_vcc() {
+        let with = |line: &str| COPY.replace("v_lshlrev_b32_e32 v0, 2, v0", line);
+        let error = |line: &str| instruction_error(&with(line));
+        let opcode = || "v_sub_co_ci_u32_e32".to_string();
+
+        assert!(lower(&with("v_sub_co_ci_u32_e32 v1, vcc_lo, v2, v3, vcc_lo")).is_ok());
+        let reason = "expected vcc_lo as an e32 carry";
+        let to_sgpr = error("v_sub_co_ci_u32_e32 v1, s2, v2, v3, vcc_lo");
+        assert_eq!(to_sgpr, (1, opcode(), reason));
+        let discarded = error("v_sub_co_ci_u32_e32 v1, null, v2, v3, vcc_lo");
+        assert_eq!(discarded, (1, opcode(), reason));
+
+        let without = error("v_sub_co_ci_u32_e32 v1, vcc_lo, v2, v3");
+        assert_eq!(without, (1, opcode(), "unsupported operand count"));
     }
 
     #[test]
