@@ -50,4 +50,6 @@ pub enum Operand {
     Offset(i64),
     /// A memory instruction's `off` in place of an address register.
     Off,
+    /// A buffer instruction's `offen` flag: its address VGPR is a byte offset.
+    Offen,
 }

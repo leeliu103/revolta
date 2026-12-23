@@ -171,6 +171,38 @@ pub enum GlobalBase {
     Vector([Vgpr; 2]),
 }
 
+/// A raw buffer instruction's address in each lane: the byte offset in the lane's VGPR plus
+/// the scalar offset plus the instruction's immediate byte offset, within the buffer the
+/// four-SGPR resource describes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BufferAddress {
+    /// `None` for `off`: the address has no per-lane offset.
+    pub vgpr_offset: Option<Vgpr>,
+    pub rsrc: [Sgpr; 4],
+    /// An SGPR, or the constant zero for `null`.
+    pub soffset: ScalarSrc,
+    pub imm_offset: BufferImmOffset,
+}
+
+/// A buffer instruction's unsigned 23-bit immediate byte offset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BufferImmOffset(u32);
+
+impl BufferImmOffset {
+    pub const ZERO: Self = Self(0);
+
+    pub fn new(bytes: i64) -> Option<Self> {
+        u32::try_from(bytes)
+            .ok()
+            .filter(|bytes| *bytes <= 0x7f_ffff)
+            .map(Self)
+    }
+
+    pub fn bytes(self) -> u64 {
+        u64::from(self.0)
+    }
+}
+
 /// A VOP2 operation of two sources: the 32-bit ops read their operands as words, the f32 ops
 /// as floats. Shifts use the count's low five bits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -383,6 +415,11 @@ pub enum LoweredInstr {
         src: GlobalStoreSrc,
         address: GlobalAddress,
     },
+    /// A word out of the buffer's range reads as zero.
+    BufferLoad {
+        dst: Vgpr,
+        address: BufferAddress,
+    },
     /// Each lane stores `data` in the LDS at its address VGPR plus the byte `offset`.
     DsStore {
         addr: Vgpr,
@@ -446,6 +483,7 @@ impl LoweredInstr {
             Self::FmacF32 { .. } => "v_fmac_f32",
             Self::Dual { .. } => "vector op (dual)",
             Self::GlobalLoad { .. } => "global_load",
+            Self::BufferLoad { .. } => "buffer_load",
             Self::GlobalStore { .. } => "global_store",
             Self::GlobalInv => "global_inv",
             Self::DsStore { .. } => "ds_store",

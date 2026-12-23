@@ -176,7 +176,8 @@ impl<'a> Interpreter<'a> {
             | LoweredInstr::FmacF32 { .. }
             | LoweredInstr::Dual { .. }
             | LoweredInstr::GlobalLoad { .. }
-            | LoweredInstr::GlobalStore { .. } => self.execute_value(wave, instruction)?,
+            | LoweredInstr::GlobalStore { .. }
+            | LoweredInstr::BufferLoad { .. } => self.execute_value(wave, instruction)?,
         }
         self.waves[wave].pc = InstrId(pc.0 + 1);
         Ok(())
@@ -217,16 +218,19 @@ impl<'a> Interpreter<'a> {
             | LoweredInstr::FmacF32 { .. }
             | LoweredInstr::Dual { .. }
             | LoweredInstr::GlobalLoad { .. }
-            | LoweredInstr::GlobalStore { .. } => {
+            | LoweredInstr::GlobalStore { .. }
+            | LoweredInstr::BufferLoad { .. } => {
                 for lane in 0..LANES {
                     self.execute_lane(wave, lane, instruction)?;
                 }
 
                 // The wave counts a load once, whatever its lanes.
-                if let LoweredInstr::GlobalLoad { dst, .. } = instruction {
-                    let load = dst.regs().to_vec();
-                    self.waves[wave].load_in_flight.push_back(load);
-                }
+                let load = match instruction {
+                    LoweredInstr::GlobalLoad { dst, .. } => dst.regs().to_vec(),
+                    LoweredInstr::BufferLoad { dst, .. } => vec![*dst],
+                    _ => return Ok(()),
+                };
+                self.waves[wave].load_in_flight.push_back(load);
                 Ok(())
             }
             LoweredInstr::MovScalar32 { .. }
@@ -381,6 +385,9 @@ impl<'a> Interpreter<'a> {
                 &src.regs(),
                 *address,
             ),
+            LoweredInstr::BufferLoad { dst, address } => {
+                self.buffer_load(wave, lane, *address, *dst)
+            }
             _ => Err(EvalError::UnsupportedInstruction),
         }
     }
@@ -744,6 +751,68 @@ mod tests {
             },
         };
         assert_eq!(run_kernel(&high, 64).0, outside);
+    }
+
+    /// The copy kernel with a buffer resource over the first `records` bytes of `in` in
+    /// s[4:7], and `load` in place of its global load.
+    fn with_buffer(high: &str, records: u32, flags: u32, load: &str) -> String {
+        let lines = [
+            "s_mov_b32 s4, s0",
+            high,
+            &format!("s_mov_b32 s6, {records}"),
+            &format!("s_mov_b32 s7, {flags:#x}"),
+            load,
+        ];
+        COPY.replace("global_load_b32 v1, v0, s[0:1]", &lines.join("\n\t"))
+    }
+
+    const BASE_HIGH: &str = "s_and_b32 s5, s1, 0xffff";
+
+    #[test]
+    fn a_buffer_load_reads_zero_outside_its_buffer() {
+        // The buffer holds the words of the first 32 of the 64 work-items.
+        let per_lane = "buffer_load_b32 v1, v0, s[4:7], null offen";
+        let source = with_buffer(BASE_HIGH, 128, 0x3002_0000, per_lane);
+        let element = |i| {
+            if i < 32 {
+                format!("in[{i}]")
+            } else {
+                "0".into()
+            }
+        };
+        let expected: Vec<_> = (0..64).map(|i| (i, element(i))).collect();
+        assert_eq!(run_kernel(&source, 64), (Terminal::Completed, expected));
+
+        // Without a per-lane offset every lane reads the word at byte 4 + 8, or at 120 + 8.
+        let shared = |scalar: u32| {
+            let load =
+                format!("s_mov_b32 s8, {scalar}\n\tbuffer_load_b32 v1, off, s[4:7], s8 offset:8");
+            run_kernel(&with_buffer(BASE_HIGH, 128, 0x3002_0000, &load), 64).1
+        };
+        assert!(shared(4).iter().all(|(_, value)| value == "in[3]"));
+        assert!(shared(120).iter().all(|(_, value)| value == "0"));
+    }
+
+    #[test]
+    fn rejects_a_buffer_resource_it_does_not_model() {
+        let load = "buffer_load_b32 v1, v0, s[4:7], null offen";
+        let rejected = |high: &str, flags: u32, reason| {
+            let aborted = Terminal::Aborted {
+                wave: WaveId(0),
+                pc: InstrId(7),
+                error: EvalError::UnsupportedBufferResource { reason },
+            };
+            assert_eq!(
+                run_kernel(&with_buffer(high, 128, flags, load), 64).0,
+                aborted
+            );
+        };
+
+        rejected("s_mov_b32 s5, 0x40000000", 0x3002_0000, "swizzling enabled");
+        rejected(BASE_HIGH, 0x3082_0000, "ADD_TID_ENABLE set");
+        // gfx950's raw-buffer flags select the structured check, which reads zero here.
+        rejected(BASE_HIGH, 0x0002_0000, "OOB_SELECT is not 3");
+        rejected(BASE_HIGH, 0x3000_0000, "FORMAT is 0");
     }
 
     #[test]

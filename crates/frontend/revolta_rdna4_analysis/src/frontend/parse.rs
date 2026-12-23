@@ -86,6 +86,9 @@ fn operand(text: &str) -> Option<Operand> {
     if text == "off" {
         return Some(Operand::Off);
     }
+    if text == "offen" {
+        return Some(Operand::Offen);
+    }
     if let Some(index) = text.strip_prefix("ttmp") {
         let index = index.parse().ok().filter(|index| *index < 16)?;
         return Some(Operand::Ttmp(index));
@@ -314,6 +317,18 @@ mod tests {
         };
         let operands = [vgpr(1), pair, Operand::Off, Operand::Offset(-4)];
         assert_eq!(kernel.instructions[3], instr("global_load_b32", &operands));
+    }
+
+    #[test]
+    fn parses_the_offen_flag() {
+        let load = "global_load_b32 v1, v0, s[0:1]";
+        let source = COPY.replace(load, "buffer_load_b32 v1, v0, s[4:7], null offen offset:8");
+        let kernel = parse_kernel(&source, "copy").unwrap();
+
+        let resource = sgpr(4, 7);
+        let modifiers = [Operand::Null, Operand::Offen, Operand::Offset(8)];
+        let operands = [&[vgpr(1), vgpr(0), resource], &modifiers[..]].concat();
+        assert_eq!(kernel.instructions[3], instr("buffer_load_b32", &operands));
     }
 
     #[test]

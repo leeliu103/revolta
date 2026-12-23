@@ -23,6 +23,7 @@ pub enum EvalError {
     InvalidAddressRegister(Sgpr),
     InvalidAddressVgpr { lane: usize, reg: Vgpr },
     AddressOverflow,
+    UnsupportedBufferResource { reason: &'static str },
     KernargRead { address: u64 },
     GlobalRead { address: u64 },
     GlobalWrite { address: u64 },
@@ -105,6 +106,9 @@ impl fmt::Display for EvalError {
                 )
             }
             Self::AddressOverflow => write!(f, "memory address overflows 64 bits"),
+            Self::UnsupportedBufferResource { reason } => {
+                write!(f, "unsupported buffer resource: {reason}")
+            }
             Self::KernargRead { address } => {
                 write!(
                     f,

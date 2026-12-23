@@ -6,8 +6,9 @@ use id_collections::IdVec;
 
 use crate::frontend::ast::{Instruction, Kernel, Operand, RegFile};
 use crate::ir::{
-    self, DsLoadDst, DsStoreData, DualHalf, GlobalAddress, GlobalLoadDst, GlobalStoreSrc, LaneMask,
-    LoweredInstr, LoweredKernel, ScalarLoadDst, ScalarSrc, Sgpr, Vgpr, Vop3Src,
+    self, BufferAddress, BufferImmOffset, DsLoadDst, DsStoreData, DualHalf, GlobalAddress,
+    GlobalLoadDst, GlobalStoreSrc, LaneMask, LoweredInstr, LoweredKernel, ScalarLoadDst, ScalarSrc,
+    Sgpr, Vgpr, Vop3Src,
 };
 
 #[derive(Debug, PartialEq, Eq)]
@@ -253,6 +254,10 @@ fn lower_instruction(instruction: &Instruction) -> Result<LoweredInstr, &'static
             src: GlobalStoreSrc::B64(vgprs(src).ok_or("expected a VGPR source pair")?),
             address: global_address(vaddr, saddr, offset)?,
         }),
+        ("buffer_load_b32", [dst, vaddr, rsrc, soffset, modifiers @ ..]) => Ok(BufferLoad {
+            dst: vgpr(dst).ok_or("expected one destination VGPR")?,
+            address: buffer_address(vaddr, rsrc, soffset, modifiers)?,
+        }),
         ("global_inv", []) => Ok(GlobalInv),
         ("ds_store_b32", [addr, data, offset @ ..]) => Ok(DsStore {
             addr: vgpr(addr).ok_or("expected one address VGPR")?,
@@ -310,6 +315,7 @@ fn lower_instruction(instruction: &Instruction) -> Result<LoweredInstr, &'static
             | "global_load_b128"
             | "global_store_b32"
             | "global_store_b64"
+            | "buffer_load_b32"
             | "v_readfirstlane_b32"
             | "v_fma_f32"
             | "v_ldexp_f32"
@@ -587,6 +593,39 @@ fn global_address(
     Ok(GlobalAddress { base, offset })
 }
 
+/// Only the raw form is supported: `off` or a VGPR with `offen`, an SGPR or `null` scalar
+/// offset, and an optional 23-bit immediate (LLVM's `isLegalMUBUFImmOffset`).
+fn buffer_address(
+    vaddr: &Operand,
+    rsrc: &Operand,
+    soffset: &Operand,
+    modifiers: &[Operand],
+) -> Result<BufferAddress, &'static str> {
+    let soffset = match soffset {
+        Operand::Null => ScalarSrc::Const(0),
+        _ => ScalarSrc::Sgpr(sgpr(soffset).ok_or("expected an SGPR or null scalar offset")?),
+    };
+
+    let offset = |offset: &i64| {
+        BufferImmOffset::new(*offset).ok_or("expected an unsigned 23-bit byte offset")
+    };
+    let lane_offset = || vgpr(vaddr).map(Some).ok_or("expected one offset VGPR");
+    let (vgpr_offset, imm_offset) = match (vaddr, modifiers) {
+        (Operand::Off, []) => (None, BufferImmOffset::ZERO),
+        (Operand::Off, [Operand::Offset(imm)]) => (None, offset(imm)?),
+        (_, [Operand::Offen]) => (lane_offset()?, BufferImmOffset::ZERO),
+        (_, [Operand::Offen, Operand::Offset(imm)]) => (lane_offset()?, offset(imm)?),
+        _ => return Err("expected `off`, or a VGPR with offen, and an optional byte offset"),
+    };
+
+    Ok(BufferAddress {
+        vgpr_offset,
+        rsrc: sgprs(rsrc).ok_or("expected an aligned four-SGPR buffer resource")?,
+        soffset,
+        imm_offset,
+    })
+}
+
 /// RDNA 4's S_WAIT_LOADCNT_DSCNT reads the load count in SIMM16[13:8] and the LDS count in
 /// SIMM16[5:0]; a value with another bit set is not modeled.
 fn lower_loadcnt_dscnt(counts: &Operand) -> Result<LoweredInstr, &'static str> {
@@ -831,6 +870,47 @@ mod tests {
         assert_eq!(single, (3, opcode(), "expected a VGPR address pair"));
         let based = instruction_error(&with(load, "global_load_b32 v1, v[2:3], s[0:1]"));
         assert_eq!(based, (3, opcode(), "expected one address VGPR"));
+    }
+
+    #[test]
+    fn lowers_a_buffer_load() {
+        let with = |line: &str| COPY.replace("global_load_b32 v1, v0, s[0:1]", line);
+        let lowered = |line: &str| lower(&with(line)).unwrap().instructions.as_slice()[3].clone();
+        let load = |vgpr_offset, soffset, offset| BufferLoad {
+            dst: Vgpr(1),
+            address: BufferAddress {
+                vgpr_offset,
+                rsrc: [Sgpr(4), Sgpr(5), Sgpr(6), Sgpr(7)],
+                soffset,
+                imm_offset: BufferImmOffset::new(offset).unwrap(),
+            },
+        };
+
+        // `null` is a scalar offset of zero, and `off` stands for no per-lane offset.
+        let per_lane = load(Some(Vgpr(0)), ScalarSrc::Const(0), 0);
+        assert_eq!(
+            lowered("buffer_load_b32 v1, v0, s[4:7], null offen"),
+            per_lane
+        );
+        let shared = load(None, ScalarSrc::Sgpr(Sgpr(8)), 0x7f_ffff);
+        let line = "buffer_load_b32 v1, off, s[4:7], s8 offset:0x7fffff";
+        assert_eq!(lowered(line), shared);
+
+        let error = |line: &str| instruction_error(&with(line)).2;
+        let form = "expected `off`, or a VGPR with offen, and an optional byte offset";
+        assert_eq!(error("buffer_load_b32 v1, v0, s[4:7], null"), form);
+        assert_eq!(error("buffer_load_b32 v1, v0, s[4:7], null offset:8"), form);
+        let lane = "expected one offset VGPR";
+        assert_eq!(error("buffer_load_b32 v1, off, s[4:7], null offen"), lane);
+        let offset = "expected an unsigned 23-bit byte offset";
+        assert_eq!(
+            error("buffer_load_b32 v1, off, s[4:7], null offset:0x800000"),
+            offset
+        );
+        let scalar = "expected an SGPR or null scalar offset";
+        assert_eq!(error("buffer_load_b32 v1, off, s[4:7], 0"), scalar);
+        let resource = "expected an aligned four-SGPR buffer resource";
+        assert_eq!(error("buffer_load_b32 v1, off, s[5:8], null"), resource);
     }
 
     #[test]
