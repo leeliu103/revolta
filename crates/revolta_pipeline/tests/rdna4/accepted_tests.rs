@@ -222,3 +222,14 @@ fn the_softmax_kernel_writes_its_expected_outputs() {
         ],
     );
 }
+
+#[test]
+fn the_sigmoid_kernel_writes_its_expected_outputs() {
+    common::rdna4::check_run(
+        "success/sigmoid",
+        &[
+            array("a", 0x10000, ArrayKind::Input),
+            array("out", 0x20000, ArrayKind::Output(F32)),
+        ],
+    );
+}
