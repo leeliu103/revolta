@@ -180,6 +180,12 @@ fn lower_instruction(
             src0: scalar_source(src).ok_or("expected an SGPR or a 32-bit constant source")?,
             src1: ScalarSrc::Const(u32::MAX),
         }),
+        ("s_not_b64", [dst, src]) => Ok(ScalarOp64 {
+            op: ir::ScalarOp64::XorB64,
+            dst: sgprs(dst).ok_or("expected an aligned SGPR destination pair")?,
+            src0: scalar_source64(src)?,
+            src1: ScalarSrc64::Const(u64::MAX),
+        }),
         ("s_add_co_i32", operands) => lower_scalar_op32(ir::ScalarOp32::AddI32, operands),
         ("s_lshl1_add_u32", operands) => lower_scalar_op32(ir::ScalarOp32::LShlAddU32(1), operands),
         ("s_lshl2_add_u32", operands) => lower_scalar_op32(ir::ScalarOp32::LShlAddU32(2), operands),
@@ -213,7 +219,13 @@ fn lower_instruction(
         ("s_xnor_b32", operands) => lower_scalar_op32(ir::ScalarOp32::XnorB32, operands),
         ("s_lshr_b32", operands) => lower_scalar_op32(ir::ScalarOp32::LShrB32, operands),
         ("s_cselect_b32", operands) => lower_scalar_op32(ir::ScalarOp32::CSelectB32, operands),
+        ("s_and_b64", operands) => lower_scalar_op64(ir::ScalarOp64::AndB64, operands),
         ("s_or_b64", operands) => lower_scalar_op64(ir::ScalarOp64::OrB64, operands),
+        ("s_xor_b64", operands) => lower_scalar_op64(ir::ScalarOp64::XorB64, operands),
+        ("s_or_not1_b64", operands) => lower_scalar_op64(ir::ScalarOp64::OrN2B64, operands),
+        ("s_nand_b64", operands) => lower_scalar_op64(ir::ScalarOp64::NandB64, operands),
+        ("s_nor_b64", operands) => lower_scalar_op64(ir::ScalarOp64::NorB64, operands),
+        ("s_xnor_b64", operands) => lower_scalar_op64(ir::ScalarOp64::XnorB64, operands),
         ("s_cmp_lt_i32", operands) => lower_scalar_cmp(ir::ScalarCmpOp::LtI32, operands),
         ("s_cmp_eq_i32", operands) => lower_scalar_cmp(ir::ScalarCmpOp::EqI32, operands),
         ("s_cmp_le_i32", operands) => lower_scalar_cmp(ir::ScalarCmpOp::LeI32, operands),
@@ -440,6 +452,7 @@ fn lower_instruction(
             | "s_movk_i32"
             | "s_mov_b32"
             | "s_not_b32"
+            | "s_not_b64"
             | "s_addk_co_i32"
             | "s_cbranch_scc0"
             | "s_cbranch_scc1"
@@ -1710,6 +1723,41 @@ mod tests {
         let odd = instruction_error(&with("s_or_b64 s[3:4], s[10:11], s[8:9]"));
         let destination = "expected an aligned SGPR destination pair";
         assert_eq!(odd, (1, "s_or_b64".into(), destination));
+    }
+
+    #[test]
+    fn lowers_the_64_bit_scalar_bitwise_operations() {
+        let with = |line: &str| COPY.replace("v_lshlrev_b32_e32 v0, 2, v0", line);
+        let lowered = |line: &str| lower(&with(line)).unwrap().instructions.as_slice()[1].clone();
+        let op = |mnemonic: &str| match lowered(&format!("{mnemonic} s[2:3], s[8:9], s[10:11]")) {
+            ScalarOp64 { op, .. } => op,
+            other => panic!("expected a 64-bit scalar operation, not {other:?}"),
+        };
+
+        assert_eq!(op("s_and_b64"), ir::ScalarOp64::AndB64);
+        assert_eq!(op("s_xor_b64"), ir::ScalarOp64::XorB64);
+        assert_eq!(op("s_or_not1_b64"), ir::ScalarOp64::OrN2B64);
+        assert_eq!(op("s_nand_b64"), ir::ScalarOp64::NandB64);
+        assert_eq!(op("s_nor_b64"), ir::ScalarOp64::NorB64);
+        assert_eq!(op("s_xnor_b64"), ir::ScalarOp64::XnorB64);
+
+        // A NOT is the XOR with 64 ones.
+        let not = ScalarOp64 {
+            op: ir::ScalarOp64::XorB64,
+            dst: [Sgpr(2), Sgpr(3)],
+            src0: ScalarSrc64::Sgprs([Sgpr(8), Sgpr(9)]),
+            src1: ScalarSrc64::Const(u64::MAX),
+        };
+        assert_eq!(lowered("s_not_b64 s[2:3], s[8:9]"), not);
+
+        // A literal with a clear sign bit extends alike by zeros or by its sign.
+        let masked = ScalarOp64 {
+            op: ir::ScalarOp64::AndB64,
+            dst: [Sgpr(2), Sgpr(3)],
+            src0: ScalarSrc64::Sgprs([Sgpr(8), Sgpr(9)]),
+            src1: ScalarSrc64::Const(0xffff00),
+        };
+        assert_eq!(lowered("s_and_b64 s[2:3], s[8:9], 0xffff00"), masked);
     }
 
     #[test]

@@ -103,8 +103,18 @@ pub enum ScalarOp32 {
 /// A 64-bit scalar ALU operation of two sources over words.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScalarOp64 {
-    /// SCC is whether the result is nonzero.
+    /// SCC is whether the result is nonzero, as for every op below.
+    AndB64,
     OrB64,
+    XorB64,
+    /// `src0 | !src1`.
+    OrN2B64,
+    /// `!(src0 & src1)`.
+    NandB64,
+    /// `!(src0 | src1)`.
+    NorB64,
+    /// `!(src0 ^ src1)`.
+    XnorB64,
 }
 
 /// A scalar comparison of two words, which writes SCC.

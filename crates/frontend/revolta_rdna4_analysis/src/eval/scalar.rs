@@ -245,7 +245,13 @@ impl Interpreter<'_> {
 /// `a op b` over 64-bit words.
 fn scalar_op64(op: ScalarOp64, a: u64, b: u64) -> u64 {
     match op {
+        ScalarOp64::AndB64 => a & b,
         ScalarOp64::OrB64 => a | b,
+        ScalarOp64::XorB64 => a ^ b,
+        ScalarOp64::OrN2B64 => a | !b,
+        ScalarOp64::NandB64 => !(a & b),
+        ScalarOp64::NorB64 => !(a | b),
+        ScalarOp64::XnorB64 => !(a ^ b),
     }
 }
 
@@ -470,6 +476,27 @@ mod tests {
         // 6 differs from 7. `6 & 1` is zero, and the move behind it leaves SCC alone.
         assert_eq!(word(3), Ok(1));
         assert_eq!(word(6), Ok(2));
+    }
+
+    #[test]
+    fn computes_64_bit_bitwise_words() {
+        // The bit patterns 1100 and 1010 in the top and the bottom four bits.
+        let (a, b) = (0xc000_0000_0000_000c, 0xa000_0000_0000_000a);
+        let results = [
+            (ScalarOp64::AndB64, 0x8000_0000_0000_0008),
+            (ScalarOp64::OrB64, 0xe000_0000_0000_000e),
+            (ScalarOp64::XorB64, 0x6000_0000_0000_0006),
+            (ScalarOp64::OrN2B64, !0x2000_0000_0000_0002),
+            (ScalarOp64::NandB64, !0x8000_0000_0000_0008),
+            (ScalarOp64::NorB64, !0xe000_0000_0000_000e),
+            (ScalarOp64::XnorB64, !0x6000_0000_0000_0006),
+        ];
+        for (op, value) in results {
+            assert_eq!(scalar_op64(op, a, b), value, "{op:?}");
+        }
+
+        // The NOT of 64 ones is zero.
+        assert_eq!(scalar_op64(ScalarOp64::XorB64, u64::MAX, u64::MAX), 0);
     }
 
     #[test]
