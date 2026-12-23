@@ -151,6 +151,14 @@ fn lower_instruction(instruction: &Instruction) -> Result<LoweredInstr, &'static
             base,
             offset,
         ),
+        ("s_movk_i32", [dst, src]) => Ok(MovScalar32 {
+            dst: sgpr(dst).ok_or("expected one destination SGPR")?,
+            src: ScalarSrc::Const(simm16(src).ok_or("expected a 16-bit integer")?),
+        }),
+        ("s_mov_b32", [dst, src]) => Ok(MovScalar32 {
+            dst: sgpr(dst).ok_or("expected one destination SGPR")?,
+            src: scalar_source(src).ok_or("expected an SGPR or a 32-bit constant source")?,
+        }),
         ("s_and_b32", operands) => lower_scalar_op32(ir::ScalarOp32::AndB32, operands),
         ("s_lshr_b32", operands) => lower_scalar_op32(ir::ScalarOp32::LShrB32, operands),
         ("v_readfirstlane_b32", [dst, src]) => Ok(ReadFirstLane {
@@ -283,6 +291,8 @@ fn lower_instruction(instruction: &Instruction) -> Result<LoweredInstr, &'static
             | "s_load_b128"
             | "s_load_b256"
             | "s_load_b512"
+            | "s_movk_i32"
+            | "s_mov_b32"
             | "global_load_b32"
             | "global_load_b96"
             | "global_load_b128"
@@ -620,6 +630,16 @@ fn word(operand: &Operand) -> Option<u32> {
     match operand {
         Operand::Imm(value) if (i64::from(i32::MIN)..=i64::from(u32::MAX)).contains(value) => {
             Some(*value as u32)
+        }
+        _ => None,
+    }
+}
+
+/// `s_movk_i32`'s 16-bit immediate, sign-extended to 32 bits; the assembly may print it unsigned.
+fn simm16(operand: &Operand) -> Option<u32> {
+    match operand {
+        Operand::Imm(value) if (-0x8000..=0xffff).contains(value) => {
+            Some(i32::from(*value as u16 as i16) as u32)
         }
         _ => None,
     }
@@ -993,6 +1013,25 @@ mod tests {
         let reason = "expected at most one 32-bit literal";
         assert_eq!(literals, (1, "s_and_b32".into(), reason));
         assert!(lower(&with("s_lshr_b32 s2, 0x80000000, 33")).is_ok());
+    }
+
+    #[test]
+    fn lowers_the_scalar_moves() {
+        let with = |line: &str| COPY.replace("v_lshlrev_b32_e32 v0, 2, v0", line);
+        let moved = |line: &str| lower(&with(line)).unwrap().instructions.as_slice()[1].clone();
+        let from = |src| MovScalar32 { dst: Sgpr(6), src };
+
+        assert_eq!(moved("s_mov_b32 s6, s2"), from(ScalarSrc::Sgpr(Sgpr(2))));
+        let literal = from(ScalarSrc::Const(0x20000));
+        assert_eq!(moved("s_mov_b32 s6, 0x20000"), literal);
+
+        // The assembly may print s_movk_i32's sign-extended 16 bits unsigned.
+        assert_eq!(moved("s_movk_i32 s6, 0x100"), from(ScalarSrc::Const(0x100)));
+        let negative = from(ScalarSrc::Const(0xffff_8000));
+        assert_eq!(moved("s_movk_i32 s6, 0x8000"), negative);
+
+        let wide = instruction_error(&with("s_movk_i32 s6, 0x10000"));
+        assert_eq!(wide, (1, "s_movk_i32".into(), "expected a 16-bit integer"));
     }
 
     #[test]

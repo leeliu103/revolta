@@ -246,6 +246,10 @@ pub enum LoweredInstr {
         base: [Sgpr; 2],
         offset: u32,
     },
+    MovScalar32 {
+        dst: Sgpr,
+        src: ScalarSrc,
+    },
     ScalarOp32 {
         op: ScalarOp32,
         dst: Sgpr,
@@ -383,6 +387,7 @@ impl LoweredInstr {
     pub fn name(&self) -> &'static str {
         match self {
             Self::ScalarLoad { .. } => "s_load",
+            Self::MovScalar32 { .. } => "s_mov_b32",
             Self::ScalarOp32 { .. } => "scalar op",
             Self::ReadFirstLane { .. } => "v_readfirstlane_b32",
             Self::BinOp { .. } => "vector op",

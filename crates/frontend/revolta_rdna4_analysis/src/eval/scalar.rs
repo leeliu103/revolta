@@ -54,6 +54,14 @@ impl Interpreter<'_> {
                 ScalarLoadDst::B256(regs) => self.scalar_load(wave, regs, *base, *offset),
                 ScalarLoadDst::B512(regs) => self.scalar_load(wave, regs, *base, *offset),
             },
+            LoweredInstr::MovScalar32 { dst, src } => {
+                let registers = &mut self.waves[wave].registers;
+                let value = match *src {
+                    ScalarSrc::Sgpr(reg) => registers.read_sgpr(reg)?,
+                    ScalarSrc::Const(bits) => self.arena.int(i64::from(bits)),
+                };
+                registers.write_sgpr(*dst, value)
+            }
             LoweredInstr::ScalarOp32 {
                 op,
                 dst,
@@ -235,6 +243,27 @@ mod tests {
         let unwritten = EvalError::UninitializedSgpr(Sgpr(9));
         assert_eq!(
             interp.execute_scalar(WAVE, &instructions[2]),
+            Err(unwritten)
+        );
+    }
+
+    #[test]
+    fn a_scalar_move_copies_a_register_or_a_constant() {
+        let lines = "s_movk_i32 s2, 0x8000\n\ts_mov_b32 s3, s2\n\ts_mov_b32 s4, s9";
+        let kernel = lower(&COPY.replace("v_lshlrev_b32_e32 v0, 2, v0", lines));
+        let kernarg = kernarg();
+        let mut interp = interpreter(&kernel, &LAUNCH, &kernarg);
+        let instructions = kernel.instructions.as_slice();
+
+        interp.execute_scalar(WAVE, &instructions[1]).unwrap();
+        interp.execute_scalar(WAVE, &instructions[2]).unwrap();
+        let copied = interp.waves[WAVE].registers.read_sgpr(Sgpr(3)).unwrap();
+        assert_eq!(interp.arena.as_int_const(copied), Some(0xffff_8000));
+
+        // s9 was never written.
+        let unwritten = EvalError::UninitializedSgpr(Sgpr(9));
+        assert_eq!(
+            interp.execute_scalar(WAVE, &instructions[3]),
             Err(unwritten)
         );
     }
