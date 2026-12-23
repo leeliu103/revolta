@@ -209,3 +209,16 @@ fn the_convert_ops_kernel_writes_its_expected_outputs() {
         ],
     );
 }
+
+// Test eight independent 16-element softmax rows across four waves.
+#[test]
+fn the_softmax_kernel_writes_its_expected_outputs() {
+    common::rdna4::check_run_on(
+        "success/softmax",
+        128,
+        &[
+            array_of("input", 0x10000, 128, ArrayKind::Input),
+            array_of("output", 0x20000, 128, ArrayKind::Output(F32)),
+        ],
+    );
+}
