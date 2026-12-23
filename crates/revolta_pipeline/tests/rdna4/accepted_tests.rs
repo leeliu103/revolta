@@ -251,6 +251,29 @@ fn the_off_addresses_kernel_writes_its_expected_outputs() {
     );
 }
 
+/// Each work-item writes integer and float results to separate rows of 64 elements.
+const BIT_OPS_ROW: u64 = 64;
+
+// Test concrete bit operations, including NOT in both encodings, and symbolic float arithmetic
+// against independently calculated outputs for all 64 lanes.
+#[test]
+fn the_bit_ops_kernel_writes_its_expected_outputs() {
+    common::rdna4::check_run(
+        "success/bit_ops",
+        &[
+            array_of("a", 0x10000, 2 * 64, ArrayKind::Input),
+            array("b", 0x20000, ArrayKind::Input),
+            array_of("out", 0x30000, 64 * BIT_OPS_ROW, ArrayKind::Output(U32)),
+            array_of(
+                "float_out",
+                0x40000,
+                64 * BIT_OPS_ROW,
+                ArrayKind::Output(F32),
+            ),
+        ],
+    );
+}
+
 // Test signed arithmetic, comparisons of 64-bit values with equal low words,
 // and a two-iteration scalar loop.
 #[test]
