@@ -33,6 +33,24 @@ pub struct Rdna4Checked {
     pub report: GraphReport,
 }
 
+impl Rdna4Checked {
+    /// The run's outputs, which a test may compare only once the graph check concluded
+    /// `Verified` (so the run completed), the rule every PTX kernel's outputs meet too.
+    pub fn verified_outputs(self) -> SymbolicOutputs {
+        let conclusion = self.report.conclusion();
+        assert_eq!(
+            conclusion,
+            GraphConclusion::Verified,
+            "the graph check did not verify the kernel"
+        );
+        self.analysis
+            .symbolic_outputs
+            .expect("a verified run completed, so its outputs read back")
+            .lower()
+            .unwrap()
+    }
+}
+
 /// Run `kernel` of `source` (the fixture `file`) on a workgroup of `workitems` work-items along
 /// X, with `kernarg` as its argument buffer, then check its graph; panics if the run cannot
 /// start.
@@ -50,8 +68,20 @@ pub fn check_rdna4(
         workgroup_id: (0, 0, 0),
         grid_size: (1, 1, 1),
     };
+    check_rdna4_launch(file, source, kernel, &launch, kernarg, arrays)
+}
+
+/// `check_rdna4` for the workgroup `launch` selects.
+pub fn check_rdna4_launch(
+    file: &str,
+    source: &str,
+    kernel: &str,
+    launch: &WorkgroupLaunch,
+    kernarg: &[u8],
+    arrays: &[ArrayDef],
+) -> Rdna4Checked {
     let parsed = parse_kernel(source, kernel).unwrap_or_else(|e| panic!("{file}: {e}"));
-    let analysis = analyze(&parsed, &launch, kernarg, arrays)
+    let analysis = analyze(&parsed, launch, kernarg, arrays)
         .unwrap_or_else(|e| panic!("{file}: analysis cannot start: {e}"));
     let report = check_graph(&analysis.graph);
     Rdna4Checked { analysis, report }

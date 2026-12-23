@@ -4,9 +4,68 @@
 
 use crate::common;
 
-use common::rdna4::{array, array_of};
-use revolta_rdna4_analysis::ArrayKind;
+use common::rdna4::{Rdna4Checked, array, array_of, check_rdna4_launch, rdna4_fixture};
 use revolta_rdna4_analysis::OutputType::{F32, U32};
+use revolta_rdna4_analysis::{ArrayKind, Terminal, WorkgroupLaunch};
+
+// Test nonzero X/Y/Z coordinates in every lane. `workgroup_y` does not enable Z, so LLVM
+// stores all of ttmp7 as its Y: Y plus 65536 Z on gfx1201, here 3 + 65536 * 5.
+#[test]
+fn workgroup_ids_arrive_in_ttmp9_and_ttmp7() {
+    let cases: [(&str, &[u32]); 5] = [
+        ("workgroup_x", &[2]),
+        ("workgroup_y", &[327683]),
+        ("workgroup_z", &[5]),
+        ("workgroup_xyz", &[2, 3, 5]),
+        ("workgroup_xyz_user_sgprs", &[2, 3, 5]),
+    ];
+    for (name, expected) in cases {
+        let actual = run_workgroup_id_kernel(name).verified_outputs();
+        assert_eq!(actual.outputs.len(), 1);
+        let (array, elements) = &actual.outputs[0];
+        assert_eq!(array, "out");
+        assert_eq!(elements.len(), expected.len() * 64);
+
+        // Each coordinate must reach all 64 lanes, with no missing or extra stores.
+        for (i, &(index, value)) in elements.iter().enumerate() {
+            assert_eq!(index, i as u64);
+            assert_eq!(
+                actual.arena.as_int_const(value),
+                Some(i64::from(expected[i / 64])),
+                "{name}[{index}]"
+            );
+        }
+    }
+}
+
+// Test that graph metadata records the full launch grid.
+#[test]
+fn workgroup_graph_records_launch_grid() {
+    let run = run_workgroup_id_kernel("workgroup_xyz");
+    assert_eq!(run.analysis.graph.provenance().grid_dim, (3, 4, 6));
+}
+
+/// Run a coordinate fixture in workgroup (2, 3, 5) with room for all three coordinates per lane,
+/// and check its graph.
+fn run_workgroup_id_kernel(name: &str) -> Rdna4Checked {
+    let launch = WorkgroupLaunch {
+        kernarg_address: 0x1000,
+        workgroup_size: (64, 1, 1),
+        workgroup_id: (2, 3, 5),
+        grid_size: (3, 4, 6),
+    };
+    let out = array_of("out", 0x10000, 3 * 64, ArrayKind::Output(U32));
+    let run = check_rdna4_launch(
+        "success/workgroup_ids.s",
+        rdna4_fixture!("success/workgroup_ids"),
+        name,
+        &launch,
+        &out.base.to_le_bytes(),
+        std::slice::from_ref(&out),
+    );
+    assert_eq!(run.analysis.terminal, Terminal::Completed, "{name}");
+    run
+}
 
 #[test]
 fn the_copy_kernel_writes_its_expected_outputs() {
