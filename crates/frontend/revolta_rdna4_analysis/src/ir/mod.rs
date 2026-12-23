@@ -495,6 +495,10 @@ pub enum LoweredInstr {
         dst: Sgpr,
         src: ScalarSrc,
     },
+    MovScalar64 {
+        dst: [Sgpr; 2],
+        src: ScalarSrc64,
+    },
     ScalarOp32 {
         op: ScalarOp32,
         dst: Sgpr,
@@ -683,6 +687,7 @@ impl LoweredInstr {
         match self {
             Self::ScalarLoad { .. } => "s_load",
             Self::MovScalar32 { .. } => "s_mov_b32",
+            Self::MovScalar64 { .. } => "s_mov_b64",
             Self::ScalarOp32 { .. } => "scalar op",
             Self::ScalarOp64 { .. } => "scalar op (64-bit)",
             Self::ShiftScalar64 { .. } => "scalar shift (64-bit)",

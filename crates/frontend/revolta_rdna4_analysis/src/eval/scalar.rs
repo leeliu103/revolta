@@ -65,6 +65,11 @@ impl Interpreter<'_> {
                 };
                 registers.write_sgpr(*dst, value)
             }
+            LoweredInstr::MovScalar64 { dst, src } => {
+                let value = self.read_scalar64(wave, *src)?;
+                let registers = &mut self.waves[wave].registers;
+                registers.write_sgpr_pair(&mut self.arena, *dst, value)
+            }
             LoweredInstr::ScalarOp32 {
                 op,
                 dst,
@@ -703,6 +708,32 @@ mod tests {
             interp.execute_scalar(WAVE, &instructions[3]),
             Err(unwritten)
         );
+    }
+
+    #[test]
+    fn a_64_bit_move_writes_both_words_and_keeps_scc() {
+        let lines = [
+            "s_mov_b32 s2, 0",
+            "s_cmp_eq_u32 s2, s2",
+            "s_mov_b64 s[4:5], 0x7fffffff",
+            "s_mov_b64 s[6:7], -16",
+            "s_mov_b64 s[8:9], s[6:7]",
+            "s_cselect_b32 s10, 1, 2",
+        ];
+        let kernel = lower(&COPY.replace("v_lshlrev_b32_e32 v0, 2, v0", &lines.join("\n\t")));
+        let kernarg = kernarg();
+        let mut interp = interpreter(&kernel, &LAUNCH, &kernarg);
+        for instruction in &kernel.instructions.as_slice()[1..=lines.len()] {
+            interp.execute_scalar(WAVE, instruction).unwrap();
+        }
+        let registers = &interp.waves[WAVE].registers;
+        let word = |reg| registers.read_sgpr_word(&interp.arena, Sgpr(reg));
+
+        // A literal zero-extends and an inline integer sign-extends.
+        assert_eq!([4, 5].map(word), [Ok(0x7fff_ffff), Ok(0)]);
+        assert_eq!([8, 9].map(word), [Ok(0xffff_fff0), Ok(u32::MAX)]);
+        // The comparison's SCC is still set after the moves.
+        assert_eq!(word(10), Ok(1));
     }
 
     #[test]

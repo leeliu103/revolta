@@ -156,6 +156,7 @@ impl<'a> Interpreter<'a> {
                 }
             }
             LoweredInstr::MovScalar32 { .. }
+            | LoweredInstr::MovScalar64 { .. }
             | LoweredInstr::ScalarOp32 { .. }
             | LoweredInstr::ScalarOp64 { .. }
             | LoweredInstr::ShiftScalar64 { .. }
@@ -256,6 +257,7 @@ impl<'a> Interpreter<'a> {
                 Ok(())
             }
             LoweredInstr::MovScalar32 { .. }
+            | LoweredInstr::MovScalar64 { .. }
             | LoweredInstr::ScalarOp32 { .. }
             | LoweredInstr::ScalarOp64 { .. }
             | LoweredInstr::ShiftScalar64 { .. }

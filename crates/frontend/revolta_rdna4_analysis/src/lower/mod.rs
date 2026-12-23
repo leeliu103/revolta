@@ -173,6 +173,10 @@ fn lower_instruction(
             dst: sgpr(dst).ok_or("expected one destination SGPR")?,
             src: scalar_source(src).ok_or("expected an SGPR or a 32-bit constant source")?,
         }),
+        ("s_mov_b64", [dst, src]) => Ok(MovScalar64 {
+            dst: sgprs(dst).ok_or("expected an aligned SGPR destination pair")?,
+            src: scalar_source64(src)?,
+        }),
         // NOT shares XOR's concrete-word evaluation and nonzero-result SCC rule.
         ("s_not_b32", [dst, src]) => Ok(ScalarOp32 {
             op: ir::ScalarOp32::XorB32,
@@ -457,6 +461,7 @@ fn lower_instruction(
             | "s_load_b512"
             | "s_movk_i32"
             | "s_mov_b32"
+            | "s_mov_b64"
             | "s_not_b32"
             | "s_not_b64"
             | "s_addk_co_i32"
@@ -1911,6 +1916,20 @@ mod tests {
 
         let wide = instruction_error(&with("s_movk_i32 s6, 0x10000"));
         assert_eq!(wide, (1, "s_movk_i32".into(), "expected a 16-bit integer"));
+
+        let pair = |src| MovScalar64 {
+            dst: [Sgpr(6), Sgpr(7)],
+            src,
+        };
+        let registers = pair(ScalarSrc64::Sgprs([Sgpr(8), Sgpr(9)]));
+        assert_eq!(moved("s_mov_b64 s[6:7], s[8:9]"), registers);
+        // A literal zero-extends to 64 bits.
+        let literal = pair(ScalarSrc64::Const(0x7fff_ffff));
+        assert_eq!(moved("s_mov_b64 s[6:7], 0x7fffffff"), literal);
+
+        let odd = instruction_error(&with("s_mov_b64 s[7:8], s[8:9]"));
+        let destination = "expected an aligned SGPR destination pair";
+        assert_eq!(odd, (1, "s_mov_b64".into(), destination));
     }
 
     #[test]
