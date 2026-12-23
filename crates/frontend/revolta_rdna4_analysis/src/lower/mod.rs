@@ -266,6 +266,12 @@ fn lower_instruction(
         ("v_alignbyte_b32", operands) => lower_align(ir::TernaryOp::AlignByte32, operands),
         ("v_mad_u32_u24", operands) => lower_ternary_op(ir::TernaryOp::MadU32U24, operands),
         ("v_mad_i32_i24", operands) => lower_ternary_op(ir::TernaryOp::MadI32I24, operands),
+        ("v_min3_i32", operands) => lower_ternary_op(ir::TernaryOp::Min3I32, operands),
+        ("v_min3_u32", operands) => lower_ternary_op(ir::TernaryOp::Min3U32, operands),
+        ("v_max3_i32", operands) => lower_ternary_op(ir::TernaryOp::Max3I32, operands),
+        ("v_max3_u32", operands) => lower_ternary_op(ir::TernaryOp::Max3U32, operands),
+        ("v_med3_i32", operands) => lower_ternary_op(ir::TernaryOp::Med3I32, operands),
+        ("v_med3_u32", operands) => lower_ternary_op(ir::TernaryOp::Med3U32, operands),
         (
             opcode @ ("v_add_co_u32"
             | "v_sub_co_u32"

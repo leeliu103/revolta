@@ -495,6 +495,25 @@ pub(super) fn evaluate_ternary_op(
         TernaryOp::MadI32I24 => fold_concrete_words(arena, lane, [a, b, c], |[a, b, c]| {
             (mul_i24(a, b) as u32).wrapping_add(c)
         })?,
+        TernaryOp::Min3I32 => fold_concrete_words(arena, lane, [a, b, c], |[a, b, c]| {
+            (a as i32).min(b as i32).min(c as i32) as u32
+        })?,
+        TernaryOp::Max3I32 => fold_concrete_words(arena, lane, [a, b, c], |[a, b, c]| {
+            (a as i32).max(b as i32).max(c as i32) as u32
+        })?,
+        TernaryOp::Med3I32 => fold_concrete_words(arena, lane, [a, b, c], |[a, b, c]| {
+            let [a, b, c] = [a, b, c].map(|word| word as i32);
+            a.min(b).max(a.max(b).min(c)) as u32
+        })?,
+        TernaryOp::Min3U32 => {
+            let ab = arena.min(U32, a, b);
+            arena.min(U32, ab, c)
+        }
+        TernaryOp::Max3U32 => {
+            let ab = arena.max(U32, a, b);
+            arena.max(U32, ab, c)
+        }
+        TernaryOp::Med3U32 => arena.median3(U32, a, b, c),
     })
 }
 
@@ -1184,6 +1203,24 @@ mod tests {
         assert_eq!(product(BinOp::MulI32I24, 0x80_0000, 0x80_0000), Some(0));
         let high = product(BinOp::MulHiI32I24, 0x80_0000, 0x80_0000);
         assert_eq!(high, Some(0x4000));
+    }
+
+    #[test]
+    fn takes_the_minimum_maximum_and_median_of_three_words() {
+        let mut arena = ExprArena::new();
+        let mut of = |op, srcs| ternary_op(&mut arena, op, srcs);
+
+        // 0xfffffffe is the largest of the three unsigned and, as -2, the smallest signed.
+        let words = [5, 0xffff_fffe, 9];
+        assert_eq!(of(TernaryOp::Min3U32, words), Some(5));
+        assert_eq!(of(TernaryOp::Min3I32, words), Some(0xffff_fffe));
+        assert_eq!(of(TernaryOp::Max3U32, words), Some(0xffff_fffe));
+        assert_eq!(of(TernaryOp::Max3I32, words), Some(9));
+        assert_eq!(of(TernaryOp::Med3U32, words), Some(9));
+        assert_eq!(of(TernaryOp::Med3I32, words), Some(5));
+
+        assert_eq!(of(TernaryOp::Med3U32, [7, 7, 2]), Some(7));
+        assert_eq!(of(TernaryOp::Med3I32, [2, 7, 2]), Some(2));
     }
 
     #[test]

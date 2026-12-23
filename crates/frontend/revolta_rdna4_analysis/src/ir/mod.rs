@@ -341,6 +341,13 @@ pub enum TernaryOp {
     MadU32U24,
     /// The low word of `MulI32I24`'s product plus `src2`.
     MadI32I24,
+    Min3I32,
+    Min3U32,
+    Max3I32,
+    Max3U32,
+    /// The median of the three sources.
+    Med3I32,
+    Med3U32,
 }
 
 /// A 32-bit vector add or subtract with a carry (or borrow) out, and for `Addc`, `Subb` and
