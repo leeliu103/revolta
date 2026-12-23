@@ -158,6 +158,7 @@ impl<'a> Interpreter<'a> {
             LoweredInstr::MovScalar32 { .. }
             | LoweredInstr::ScalarOp32 { .. }
             | LoweredInstr::ScalarOp64 { .. }
+            | LoweredInstr::ShiftScalar64 { .. }
             | LoweredInstr::ScalarCmp { .. }
             | LoweredInstr::ScalarCmp64 { .. }
             | LoweredInstr::ReadFirstLane { .. }
@@ -256,6 +257,7 @@ impl<'a> Interpreter<'a> {
             LoweredInstr::MovScalar32 { .. }
             | LoweredInstr::ScalarOp32 { .. }
             | LoweredInstr::ScalarOp64 { .. }
+            | LoweredInstr::ShiftScalar64 { .. }
             | LoweredInstr::ScalarCmp { .. }
             | LoweredInstr::ScalarCmp64 { .. }
             | LoweredInstr::ReadFirstLane { .. }

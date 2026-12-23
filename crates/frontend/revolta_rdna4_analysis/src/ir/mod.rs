@@ -117,6 +117,15 @@ pub enum ScalarOp64 {
     XnorB64,
 }
 
+/// A 64-bit scalar shift; the count uses its low six bits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScalarShift64 {
+    LShlB64,
+    LShrB64,
+    /// The arithmetic shift right.
+    AShrI64,
+}
+
 /// A scalar comparison of two words, which writes SCC.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScalarCmpOp {
@@ -497,6 +506,13 @@ pub enum LoweredInstr {
         src0: ScalarSrc64,
         src1: ScalarSrc64,
     },
+    /// `dst = src op shift`; SCC is whether the result is nonzero.
+    ShiftScalar64 {
+        op: ScalarShift64,
+        dst: [Sgpr; 2],
+        src: ScalarSrc64,
+        shift: ScalarSrc,
+    },
     ScalarCmp {
         op: ScalarCmpOp,
         src0: ScalarSrc,
@@ -662,6 +678,7 @@ impl LoweredInstr {
             Self::MovScalar32 { .. } => "s_mov_b32",
             Self::ScalarOp32 { .. } => "scalar op",
             Self::ScalarOp64 { .. } => "scalar op (64-bit)",
+            Self::ShiftScalar64 { .. } => "scalar shift (64-bit)",
             Self::ScalarCmp { .. } => "s_cmp",
             Self::ScalarCmp64 { .. } => "s_cmp (64-bit)",
             Self::CondBranch { .. } => "s_cbranch",

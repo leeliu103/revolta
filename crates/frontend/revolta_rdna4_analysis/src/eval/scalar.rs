@@ -1,8 +1,8 @@
 //! Scalar instructions (memory and waits) for a wave, as another `impl Interpreter`.
 
 use crate::ir::{
-    LoweredInstr, ScalarCmp64Op, ScalarCmpOp, ScalarLoadDst, ScalarOp32, ScalarOp64, ScalarSrc,
-    ScalarSrc64, Sgpr,
+    LoweredInstr, ScalarCmp64Op, ScalarCmpOp, ScalarLoadDst, ScalarOp32, ScalarOp64, ScalarShift64,
+    ScalarSrc, ScalarSrc64, Sgpr,
 };
 
 use super::wave::{WaveId, WaveRegisters};
@@ -85,6 +85,23 @@ impl Interpreter<'_> {
                 let a = self.read_scalar64(wave, *src0)?;
                 let b = self.read_scalar64(wave, *src1)?;
                 let value = scalar_op64(*op, a, b);
+                let registers = &mut self.waves[wave].registers;
+                registers.write_scc(value != 0);
+                registers.write_sgpr_pair(&mut self.arena, *dst, value)
+            }
+            LoweredInstr::ShiftScalar64 {
+                op,
+                dst,
+                src,
+                shift,
+            } => {
+                let value = self.read_scalar64(wave, *src)?;
+                let shift = self.read_scalar_word(wave, *shift)? & 63;
+                let value = match op {
+                    ScalarShift64::LShlB64 => value << shift,
+                    ScalarShift64::LShrB64 => value >> shift,
+                    ScalarShift64::AShrI64 => ((value as i64) >> shift) as u64,
+                };
                 let registers = &mut self.waves[wave].registers;
                 registers.write_scc(value != 0);
                 registers.write_sgpr_pair(&mut self.arena, *dst, value)
@@ -569,6 +586,34 @@ mod tests {
         assert_eq!([4, 5, 6, 7].map(word), [Ok(2), Ok(1), Ok(1), Ok(2)]);
         // An inline -1 is 64 ones.
         assert_eq!([8, 9].map(word), [Ok(u32::MAX), Ok(u32::MAX)]);
+    }
+
+    #[test]
+    fn a_64_bit_shift_uses_its_counts_low_six_bits() {
+        // s[2:3] holds -2^63; a count of 100 shifts by 36.
+        let lines = [
+            "s_mov_b32 s2, 0",
+            "s_mov_b32 s3, 0x80000000",
+            "s_mov_b32 s4, 100",
+            "s_lshr_b64 s[6:7], s[2:3], s4",
+            "s_ashr_i64 s[8:9], s[2:3], s4",
+            "s_lshl_b64 s[10:11], s[2:3], 1",
+            "s_cselect_b32 s12, 1, 2",
+        ];
+        let kernel = lower(&COPY.replace("v_lshlrev_b32_e32 v0, 2, v0", &lines.join("\n\t")));
+        let kernarg = kernarg();
+        let mut interp = interpreter(&kernel, &LAUNCH, &kernarg);
+        for instruction in &kernel.instructions.as_slice()[1..=lines.len()] {
+            interp.execute_scalar(WAVE, instruction).unwrap();
+        }
+        let registers = &interp.waves[WAVE].registers;
+        let word = |reg| registers.read_sgpr_word(&interp.arena, Sgpr(reg));
+
+        // Bit 63 lands on bit 27; the arithmetic shift fills the bits above it with the sign.
+        assert_eq!([6, 7].map(word), [Ok(1 << 27), Ok(0)]);
+        assert_eq!([8, 9].map(word), [Ok(0xf800_0000), Ok(u32::MAX)]);
+        // The left shift pushes the only set bit out, which clears SCC.
+        assert_eq!([10, 11, 12].map(word), [Ok(0), Ok(0), Ok(2)]);
     }
 
     #[test]

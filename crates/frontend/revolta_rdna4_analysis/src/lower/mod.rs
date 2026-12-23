@@ -226,6 +226,9 @@ fn lower_instruction(
         ("s_nand_b64", operands) => lower_scalar_op64(ir::ScalarOp64::NandB64, operands),
         ("s_nor_b64", operands) => lower_scalar_op64(ir::ScalarOp64::NorB64, operands),
         ("s_xnor_b64", operands) => lower_scalar_op64(ir::ScalarOp64::XnorB64, operands),
+        ("s_lshl_b64", operands) => lower_scalar_shift64(ir::ScalarShift64::LShlB64, operands),
+        ("s_lshr_b64", operands) => lower_scalar_shift64(ir::ScalarShift64::LShrB64, operands),
+        ("s_ashr_i64", operands) => lower_scalar_shift64(ir::ScalarShift64::AShrI64, operands),
         ("s_cmp_lt_i32", operands) => lower_scalar_cmp(ir::ScalarCmpOp::LtI32, operands),
         ("s_cmp_eq_i32", operands) => lower_scalar_cmp(ir::ScalarCmpOp::EqI32, operands),
         ("s_cmp_le_i32", operands) => lower_scalar_cmp(ir::ScalarCmpOp::LeI32, operands),
@@ -545,6 +548,22 @@ fn lower_scalar_op64(
     })
 }
 
+fn lower_scalar_shift64(
+    op: ir::ScalarShift64,
+    operands: &[Operand],
+) -> Result<LoweredInstr, &'static str> {
+    let [dst, src, shift] = operands else {
+        return Err("unsupported operand count");
+    };
+    let (src, shift) = scalar_source64_and_word(src, shift)?;
+    Ok(LoweredInstr::ShiftScalar64 {
+        op,
+        dst: sgprs(dst).ok_or("expected an aligned SGPR destination pair")?,
+        src,
+        shift,
+    })
+}
+
 fn lower_scalar_cmp64(
     op: ir::ScalarCmp64Op,
     operands: &[Operand],
@@ -619,6 +638,23 @@ fn scalar_sources64(
         return Err("expected at most one 32-bit literal");
     }
     Ok((src0, src1))
+}
+
+/// A 64-bit source and a 32-bit count or index, which share the one 32-bit literal.
+fn scalar_source64_and_word(
+    src: &Operand,
+    word: &Operand,
+) -> Result<(ScalarSrc64, ScalarSrc), &'static str> {
+    let src = scalar_source64(src)?;
+    let word = scalar_source(word).ok_or("expected an SGPR or a 32-bit constant count or index")?;
+    if let (ScalarSrc64::Const(wide), ScalarSrc::Const(bits)) = (src, word)
+        && is_literal64(src)
+        && !is_inline(bits)
+        && wide != u64::from(bits)
+    {
+        return Err("expected at most one 32-bit literal");
+    }
+    Ok((src, word))
 }
 
 /// `dst, carry_out, src0, src1[, carry_in]`; the e32 encoding's carries are VCC, and the other
@@ -1758,6 +1794,36 @@ mod tests {
             src1: ScalarSrc64::Const(0xffff00),
         };
         assert_eq!(lowered("s_and_b64 s[2:3], s[8:9], 0xffff00"), masked);
+    }
+
+    #[test]
+    fn lowers_the_64_bit_scalar_shifts() {
+        let with = |line: &str| COPY.replace("v_lshlrev_b32_e32 v0, 2, v0", line);
+        let lowered = |line: &str| lower(&with(line)).unwrap().instructions.as_slice()[1].clone();
+        let shift = |op, shift| ShiftScalar64 {
+            op,
+            dst: [Sgpr(2), Sgpr(3)],
+            src: ScalarSrc64::Sgprs([Sgpr(8), Sgpr(9)]),
+            shift,
+        };
+
+        // The count is one word: a register, not a pair.
+        let by_register = shift(ir::ScalarShift64::LShlB64, ScalarSrc::Sgpr(Sgpr(6)));
+        assert_eq!(lowered("s_lshl_b64 s[2:3], s[8:9], s6"), by_register);
+        let by_constant = shift(ir::ScalarShift64::LShrB64, ScalarSrc::Const(36));
+        assert_eq!(lowered("s_lshr_b64 s[2:3], s[8:9], 36"), by_constant);
+        let arithmetic = shift(ir::ScalarShift64::AShrI64, ScalarSrc::Sgpr(Sgpr(6)));
+        assert_eq!(lowered("s_ashr_i64 s[2:3], s[8:9], s6"), arithmetic);
+
+        let pair = instruction_error(&with("s_lshl_b64 s[2:3], s[8:9], s[6:7]"));
+        let count = "expected an SGPR or a 32-bit constant count or index";
+        assert_eq!(pair, (1, "s_lshl_b64".into(), count));
+
+        // A shifted literal and a literal count fit one encoding only when they are equal.
+        let literals = instruction_error(&with("s_lshl_b64 s[2:3], 100, 200"));
+        let reason = "expected at most one 32-bit literal";
+        assert_eq!(literals, (1, "s_lshl_b64".into(), reason));
+        assert!(lower(&with("s_lshl_b64 s[2:3], 100, 100")).is_ok());
     }
 
     #[test]
