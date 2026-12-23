@@ -248,6 +248,10 @@ fn lower_instruction(
             })
         }
         ("v_mov_b32_e32", operands) => lower_unary_op(ir::UnaryOp::Mov32, operands),
+        // From GFX10 on the e64 encoding takes a 32-bit literal too.
+        ("v_not_b32_e32" | "v_not_b32_e64", operands) => {
+            lower_unary_op(ir::UnaryOp::Not32, operands)
+        }
         ("v_cvt_f32_i32_e32", operands) => lower_unary_op(ir::UnaryOp::CvtF32I32, operands),
         ("v_cvt_f32_u32_e32", operands) => lower_unary_op(ir::UnaryOp::CvtF32U32, operands),
         ("v_cvt_i32_f32_e32", operands) => lower_unary_op(ir::UnaryOp::CvtI32F32, operands),
@@ -1360,6 +1364,23 @@ mod tests {
         let other = instruction_error(&with("v_add3_u32 v1, v2, v3, v4.l"));
         let reason = "expected a VGPR, an SGPR or a constant third source";
         assert_eq!(other, (1, "v_add3_u32".into(), reason));
+    }
+
+    #[test]
+    fn lowers_a_not_in_either_encoding() {
+        let with = |line: &str| COPY.replace("v_lshlrev_b32_e32 v0, 2, v0", line);
+        let not = |src| UnaryOp {
+            op: ir::UnaryOp::Not32,
+            dst: Vgpr(1),
+            src,
+        };
+
+        let kernel = lower(&with("v_not_b32_e32 v1, v2")).unwrap();
+        let register = not(Vop3Src::Vgpr(Vgpr(2)));
+        assert_eq!(kernel.instructions.as_slice()[1], register);
+        let kernel = lower(&with("v_not_b32_e64 v1, 0x87654321")).unwrap();
+        let literal = not(Vop3Src::Inline(0x8765_4321));
+        assert_eq!(kernel.instructions.as_slice()[1], literal);
     }
 
     #[test]

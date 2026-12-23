@@ -299,6 +299,8 @@ pub enum BinOp {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UnaryOp {
     Mov32,
+    /// Invert all 32 bits of a concrete word.
+    Not32,
     /// The i32 source as an f32.
     CvtF32I32,
     /// The u32 source as an f32.

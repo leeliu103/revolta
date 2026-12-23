@@ -379,6 +379,10 @@ pub(super) fn evaluate_unary_op(
 
     Ok(match op {
         UnaryOp::Mov32 => a,
+        UnaryOp::Not32 => {
+            non_symbolic_word(arena)?;
+            not32(arena, a)
+        }
         UnaryOp::CvtF32I32 => {
             let value = Real::from_i64(i64::from(non_symbolic_word(arena)? as i32));
             arena.real(value)
@@ -404,7 +408,9 @@ pub(super) fn evaluate_unary_op(
 
 fn unary_operand_type(op: UnaryOp) -> OperandType {
     match op {
-        UnaryOp::Mov32 | UnaryOp::CvtF32I32 | UnaryOp::CvtF32U32 => OperandType::Word,
+        UnaryOp::Mov32 | UnaryOp::Not32 | UnaryOp::CvtF32I32 | UnaryOp::CvtF32U32 => {
+            OperandType::Word
+        }
         UnaryOp::CvtI32F32 | UnaryOp::CvtU32F32 | UnaryOp::Exp2F32 | UnaryOp::RcpF32 => {
             OperandType::F32
         }
@@ -1045,6 +1051,25 @@ mod tests {
         };
         assert_eq!(reciprocal(Vop3Src::Vgpr(Vgpr(1))), "rcp(a[4])");
         assert_eq!(reciprocal(Vop3Src::Inline(0x4080_0000)), "rcp(4)");
+    }
+
+    #[test]
+    fn inverts_a_concrete_word() {
+        let mut arena = ExprArena::new();
+        let name = arena.intern_string("a");
+        let element = arena.input_element(name, 4);
+        let mut registers = WaveRegisters::default();
+        registers.write_vgpr(3, Vgpr(1), element).unwrap();
+
+        let mut not = |src| {
+            let result = evaluate_unary_op(&mut arena, &registers, 3, UnaryOp::Not32, src);
+            result.map(|value| arena.as_int_const(value))
+        };
+        assert_eq!(not(Vop3Src::Inline(0x8765_4321)), Ok(Some(0x789a_bcde)));
+        assert_eq!(not(Vop3Src::Inline(0)), Ok(Some(0xffff_ffff)));
+
+        let symbolic = Err(EvalError::SymbolicWord { lane: 3 });
+        assert_eq!(not(Vop3Src::Vgpr(Vgpr(1))), symbolic);
     }
 
     #[test]
