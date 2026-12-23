@@ -66,6 +66,19 @@ fn constant_outputs_follow_their_declared_types() {
     );
 }
 
+// Test that each output sums 25 adjacent input values weighted by the shared filter.
+#[test]
+fn the_convolution_1d_kernel_writes_its_expected_outputs() {
+    common::rdna4::check_run(
+        "success/convolution_1d",
+        &[
+            array_of("input", 0x10000, 64 + 25 - 1, ArrayKind::Input),
+            array_of("filter", 0x20000, 25, ArrayKind::Input),
+            array("output", 0x30000, ArrayKind::Output(F32)),
+        ],
+    );
+}
+
 // Test that each output of the 8 x 8 image sums its 3 x 3 window of the 10 x 10 input,
 // weighted by the shared filter.
 #[test]
