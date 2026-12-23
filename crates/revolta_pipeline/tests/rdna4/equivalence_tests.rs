@@ -16,9 +16,6 @@ use common::rdna4::{
 const MATMUL_SPEC: &str =
     include_str!("../../../backend/revolta_equivalence/tests/specs/matmul.spec");
 
-const INPUT_BASE: u64 = 0x10000;
-const OUTPUT_BASE: u64 = 0x20000;
-
 /// Kernel `kernel_name` of `source` (the fixture `file`) against `spec`'s `C = A @ B` at dims
 /// `[M, N, K]`, once its run verified.
 fn check_gemm(
@@ -91,8 +88,8 @@ fn rdna4_matmul_with_swapped_input_arguments_is_refuted() {
 fn check_softmax(workitems: u32, dims: [u64; 2]) -> Result<CanonicalCoverage, CanonicalCheckError> {
     // Run the compiled kernel, which normalizes groups of sixteen, at this workgroup size.
     let arrays = [
-        ("input", INPUT_BASE, ArrayKind::Input),
-        ("output", OUTPUT_BASE, ArrayKind::Output(F32)),
+        ("input", A_BASE, ArrayKind::Input),
+        ("output", B_BASE, ArrayKind::Output(F32)),
     ]
     .map(|(name, base, kind)| ArrayDef {
         name: name.into(),
@@ -100,7 +97,7 @@ fn check_softmax(workitems: u32, dims: [u64; 2]) -> Result<CanonicalCoverage, Ca
         len: u64::from(workitems),
         kind,
     });
-    let kernarg = [INPUT_BASE, OUTPUT_BASE].map(u64::to_le_bytes).concat();
+    let kernarg = [A_BASE, B_BASE].map(u64::to_le_bytes).concat();
     let actual = check_rdna4(
         "success/softmax.s",
         rdna4_fixture!("success/softmax"),
