@@ -7,7 +7,7 @@ use revolta_expr::arithmetic::encoding::{self, FloatFormat};
 use revolta_expr::symbolic_full::{ExprArena, ExprId, Type, Width};
 use revolta_graph::AsyncOpId;
 
-use crate::ir::{GlobalAddress, InstrId, LaneMask, Sgpr, Vgpr, Vop3Src};
+use crate::ir::{GlobalAddress, GlobalBase, InstrId, LaneMask, Sgpr, Vgpr, Vop3Src};
 
 use super::EvalError;
 use super::global::GlobalMemory;
@@ -252,17 +252,27 @@ impl WaveRegisters {
     }
 
     /// The address `lane` accesses in a global instruction: an SGPR-pair base plus a 32-bit
-    /// VGPR offset, which gfx1201 zero-extends, plus the instruction's immediate offset.
+    /// VGPR offset, which gfx1201 zero-extends, or for `off` the 64-bit address in a VGPR pair,
+    /// plus the instruction's immediate offset.
     pub fn global_address(
         &self,
         arena: &ExprArena,
         lane: usize,
         address: GlobalAddress,
     ) -> Result<u64, EvalError> {
-        let base = self.read_concrete_address(arena, address.saddr)?;
-        let offset = self.read_concrete_address_vgpr(arena, lane, address.vaddr)?;
-        base.checked_add(u64::from(offset))
-            .and_then(|sum| sum.checked_add_signed(i64::from(address.offset)))
+        let base = match address.base {
+            GlobalBase::Scalar { vaddr, saddr } => {
+                let base = self.read_concrete_address(arena, saddr)?;
+                let offset = self.read_concrete_address_vgpr(arena, lane, vaddr)?;
+                base.checked_add(u64::from(offset))
+            }
+            GlobalBase::Vector([low, high]) => {
+                let low = self.read_concrete_address_vgpr(arena, lane, low)?;
+                let high = self.read_concrete_address_vgpr(arena, lane, high)?;
+                Some(u64::from(low) | u64::from(high) << 32)
+            }
+        };
+        base.and_then(|sum| sum.checked_add_signed(i64::from(address.offset)))
             .ok_or(EvalError::AddressOverflow)
     }
 

@@ -83,6 +83,9 @@ fn operand(text: &str) -> Option<Operand> {
     if text == "null" {
         return Some(Operand::Null);
     }
+    if text == "off" {
+        return Some(Operand::Off);
+    }
     if let Some(index) = text.strip_prefix("ttmp") {
         let index = index.parse().ok().filter(|index| *index < 16)?;
         return Some(Operand::Ttmp(index));
@@ -296,6 +299,21 @@ mod tests {
         let operands = [Operand::VccLo, Operand::Imm(0xc2fc_0000), vgpr(1)];
         let compare = instr("v_cmp_gt_f32_e32", &operands);
         assert_eq!(kernel.instructions[1], compare);
+    }
+
+    #[test]
+    fn parses_off_in_place_of_a_base() {
+        let load = "global_load_b32 v1, v0, s[0:1]";
+        let source = COPY.replace(load, "global_load_b32 v1, v[2:3], off offset:-4");
+        let kernel = parse_kernel(&source, "copy").unwrap();
+
+        let pair = Reg {
+            file: RegFile::Vector,
+            first: 2,
+            last: 3,
+        };
+        let operands = [vgpr(1), pair, Operand::Off, Operand::Offset(-4)];
+        assert_eq!(kernel.instructions[3], instr("global_load_b32", &operands));
     }
 
     #[test]

@@ -48,4 +48,6 @@ pub enum Operand {
     InlineFloat(u32),
     /// A memory instruction's `offset:n` byte offset, which may be negative.
     Offset(i64),
+    /// A memory instruction's `off` in place of an address register.
+    Off,
 }

@@ -577,11 +577,14 @@ fn global_address(
             .ok_or("expected a signed 24-bit byte offset")?,
         _ => return Err("unsupported operand count"),
     };
-    Ok(GlobalAddress {
-        vaddr: vgpr(vaddr).ok_or("expected one address VGPR")?,
-        saddr: sgprs(saddr).ok_or("expected an aligned SGPR base pair")?,
-        offset,
-    })
+    let base = match saddr {
+        Operand::Off => ir::GlobalBase::Vector(vgprs(vaddr).ok_or("expected a VGPR address pair")?),
+        _ => ir::GlobalBase::Scalar {
+            vaddr: vgpr(vaddr).ok_or("expected one address VGPR")?,
+            saddr: sgprs(saddr).ok_or("expected an aligned SGPR base pair")?,
+        },
+    };
+    Ok(GlobalAddress { base, offset })
 }
 
 /// RDNA 4's S_WAIT_LOADCNT_DSCNT reads the load count in SIMM16[13:8] and the LDS count in
@@ -758,8 +761,10 @@ mod tests {
                 GlobalLoad {
                     dst: GlobalLoadDst::B32(Vgpr(1)),
                     address: GlobalAddress {
-                        vaddr: Vgpr(0),
-                        saddr: pointers,
+                        base: ir::GlobalBase::Scalar {
+                            vaddr: Vgpr(0),
+                            saddr: pointers,
+                        },
                         offset: 0,
                     },
                 },
@@ -771,8 +776,10 @@ mod tests {
                 GlobalStore {
                     src: GlobalStoreSrc::B32(Vgpr(1)),
                     address: GlobalAddress {
-                        vaddr: Vgpr(0),
-                        saddr: [Sgpr(2), Sgpr(3)],
+                        base: ir::GlobalBase::Scalar {
+                            vaddr: Vgpr(0),
+                            saddr: [Sgpr(2), Sgpr(3)],
+                        },
                         offset: 0,
                     },
                 },
@@ -793,6 +800,37 @@ mod tests {
                 target: "amdgcn-amd-amdhsa--gfx950".into()
             }
         );
+    }
+
+    #[test]
+    fn lowers_an_address_in_a_vgpr_pair() {
+        let with = |from: &str, to: &str| COPY.replace(from, to);
+        let load = "global_load_b32 v1, v0, s[0:1]";
+        let through = |low| GlobalAddress {
+            base: ir::GlobalBase::Vector([Vgpr(low), Vgpr(low + 1)]),
+            offset: -4,
+        };
+
+        // A pair may start at an odd register.
+        let source = with(load, "global_load_b32 v1, v[3:4], off offset:-4");
+        let source = source.replace("v0, v1, s[2:3]", "v[2:3], v1, off offset:-4");
+        let lowered = lower(&source).unwrap();
+        let instructions = lowered.instructions.as_slice();
+        let loaded = GlobalLoad {
+            dst: GlobalLoadDst::B32(Vgpr(1)),
+            address: through(3),
+        };
+        let stored = GlobalStore {
+            src: GlobalStoreSrc::B32(Vgpr(1)),
+            address: through(2),
+        };
+        assert_eq!([&instructions[3], &instructions[5]], [&loaded, &stored]);
+
+        let opcode = || "global_load_b32".to_string();
+        let single = instruction_error(&with(load, "global_load_b32 v1, v0, off"));
+        assert_eq!(single, (3, opcode(), "expected a VGPR address pair"));
+        let based = instruction_error(&with(load, "global_load_b32 v1, v[2:3], s[0:1]"));
+        assert_eq!(based, (3, opcode(), "expected one address VGPR"));
     }
 
     #[test]

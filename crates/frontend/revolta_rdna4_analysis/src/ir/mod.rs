@@ -155,13 +155,20 @@ impl DsLoadDst {
     }
 }
 
-/// A global instruction's address in each lane: an SGPR-pair base plus a 32-bit VGPR offset,
-/// plus a signed 24-bit immediate byte offset.
+/// A global instruction's address in each lane: its base plus a signed 24-bit immediate byte
+/// offset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GlobalAddress {
-    pub vaddr: Vgpr,
-    pub saddr: [Sgpr; 2],
+    pub base: GlobalBase,
     pub offset: i32,
+}
+
+/// A global address before its immediate offset: an SGPR-pair base plus a 32-bit VGPR offset,
+/// or, for `off`, a 64-bit address in a VGPR pair.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GlobalBase {
+    Scalar { vaddr: Vgpr, saddr: [Sgpr; 2] },
+    Vector([Vgpr; 2]),
 }
 
 /// A VOP2 operation of two sources: the 32-bit ops read their operands as words, the f32 ops

@@ -711,6 +711,42 @@ mod tests {
     }
 
     #[test]
+    fn a_vgpr_pair_holds_a_whole_address() {
+        // The 64-bit sum of a pointer and the work-item's byte offset, in v[low:low + 1].
+        let pair = |low: u8, pointer: u8| {
+            let (high, pointer_high) = (low + 1, pointer + 1);
+            format!(
+                "v_add_co_u32 v{low}, vcc_lo, s{pointer}, v0\n\t\
+                 v_add_co_ci_u32_e64 v{high}, null, s{pointer_high}, 0, vcc_lo"
+            )
+        };
+        let load = format!("{}\n\tglobal_load_b32 v1, v[3:4], off", pair(3, 0));
+        let store = format!("{}\n\tglobal_store_b32 v[6:7], v1, off", pair(6, 2));
+        let source = COPY
+            .replace("global_load_b32 v1, v0, s[0:1]", &load)
+            .replace("global_store_b32 v0, v1, s[2:3]", &store);
+        assert_eq!(run_kernel(&source, 64), run_kernel(COPY, 64));
+
+        let shifted = source.replace("v[3:4], off", "v[3:4], off offset:4");
+        let expected: Vec<_> = (0..64).map(|i| (i, format!("in[{}]", i + 1))).collect();
+        assert_eq!(run_kernel(&shifted, 65), (Terminal::Completed, expected));
+
+        // The pair's second register is the high word of the address.
+        let high = source.replace(
+            "\tglobal_load_b32",
+            "\tv_mov_b32_e32 v4, 1\n\tglobal_load_b32",
+        );
+        let outside = Terminal::Aborted {
+            wave: WaveId(0),
+            pc: InstrId(6),
+            error: EvalError::GlobalRead {
+                address: 0x1_0000_2000,
+            },
+        };
+        assert_eq!(run_kernel(&high, 64).0, outside);
+    }
+
+    #[test]
     fn a_hint_changes_no_output() {
         let load = "global_load_b32 v1, v0, s[0:1]";
         let hinted = |hint: &str| COPY.replace(load, &format!("{hint}\n\t{load}"));
