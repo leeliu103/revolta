@@ -14,6 +14,7 @@ use super::word_select::{is_word, select_words, word_select};
 
 const F32: Type = Type::Float(Width(32));
 const B32: Type = Type::Bits(Width(32));
+const B64: Type = Type::Bits(Width(64));
 const U32: Type = Type::Int(symbolic_full::Signedness::Unsigned, Width(32));
 const I32: Type = Type::Int(symbolic_full::Signedness::Signed, Width(32));
 
@@ -477,6 +478,17 @@ pub(super) fn evaluate_ternary_op(
         TernaryOp::BfeI32 => {
             fold_concrete_words(arena, lane, [a, b, c], |[a, b, c]| bfe_i32(a, b, c))?
         }
+        TernaryOp::AlignBit32 => {
+            let amount = low_five_bits(arena, c);
+            align(arena, a, b, amount)
+        }
+        TernaryOp::AlignByte32 => {
+            let three = arena.int(3);
+            let bytes = arena.bit_and(B32, c, three);
+            let eight = arena.int(8);
+            let amount = arena.mul(U32, bytes, eight);
+            align(arena, a, b, amount)
+        }
         TernaryOp::MadU32U24 => fold_concrete_words(arena, lane, [a, b, c], |[a, b, c]| {
             (mul_u24(a, b) as u32).wrapping_add(c)
         })?,
@@ -530,6 +542,16 @@ fn bfe_i32(value: u32, offset: u32, width: u32) -> u32 {
     } else {
         ((value as i32) >> offset) as u32
     }
+}
+
+/// The low word of the 64-bit `high:low` shifted right by `amount`, which is below 32.
+fn align(arena: &mut ExprArena, high: ExprId, low: ExprId, amount: ExprId) -> ExprId {
+    let thirty_two = arena.int(32);
+    let upper = arena.shl(B64, high, thirty_two);
+    let joined = arena.bit_or(B64, upper, low);
+    let shifted = arena.lshr(B64, joined, amount);
+    let mask = arena.int(i64::from(u32::MAX));
+    arena.bit_and(B64, shifted, mask)
 }
 
 /// The word's 32 bits inverted.
@@ -1122,6 +1144,26 @@ mod tests {
             Some(0xffff_fff8)
         );
         assert_eq!(of(TernaryOp::BfeI32, [0x7000_0000, 28, 8]), Some(7));
+    }
+
+    #[test]
+    fn shifts_a_word_pair_right_by_bits_or_bytes() {
+        let mut arena = ExprArena::new();
+        let mut of = |op, srcs| ternary_op(&mut arena, op, srcs);
+        let (high, low) = (0x1234_5678, 0x9abc_def0);
+
+        // The first source is the high word; the bit count uses its low five bits.
+        let by_four = Some(0x89ab_cdef);
+        assert_eq!(of(TernaryOp::AlignBit32, [high, low, 4]), by_four);
+        assert_eq!(of(TernaryOp::AlignBit32, [high, low, 36]), by_four);
+        assert_eq!(of(TernaryOp::AlignBit32, [high, low, 0]), Some(0x9abc_def0));
+
+        // The byte count uses its low two bits.
+        let by_a_byte = Some(0x789a_bcde);
+        assert_eq!(of(TernaryOp::AlignByte32, [high, low, 1]), by_a_byte);
+        assert_eq!(of(TernaryOp::AlignByte32, [high, low, 5]), by_a_byte);
+        let by_three_bytes = Some(0x3456_789a);
+        assert_eq!(of(TernaryOp::AlignByte32, [high, low, 3]), by_three_bytes);
     }
 
     #[test]

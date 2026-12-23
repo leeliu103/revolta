@@ -262,6 +262,8 @@ fn lower_instruction(
         ("v_xad_u32", operands) => lower_ternary_op(ir::TernaryOp::Xad32, operands),
         ("v_bfi_b32", operands) => lower_ternary_op(ir::TernaryOp::Bfi32, operands),
         ("v_bfe_i32", operands) => lower_ternary_op(ir::TernaryOp::BfeI32, operands),
+        ("v_alignbit_b32", operands) => lower_align(ir::TernaryOp::AlignBit32, operands),
+        ("v_alignbyte_b32", operands) => lower_align(ir::TernaryOp::AlignByte32, operands),
         ("v_mad_u32_u24", operands) => lower_ternary_op(ir::TernaryOp::MadU32U24, operands),
         ("v_mad_i32_i24", operands) => lower_ternary_op(ir::TernaryOp::MadI32I24, operands),
         (
@@ -706,6 +708,20 @@ fn lower_ternary_op(op: ir::TernaryOp, operands: &[Operand]) -> Result<LoweredIn
         dst: vgpr(dst).ok_or("expected one destination VGPR")?,
         srcs,
     })
+}
+
+/// Clang writes the count of an align as a low half, `v3.l`, which holds every bit of the
+/// count that is read: the count lowers as the whole register.
+fn lower_align(op: ir::TernaryOp, operands: &[Operand]) -> Result<LoweredInstr, &'static str> {
+    let mut operands = operands.to_vec();
+    if let Some(Operand::LowHalf(index)) = operands.get(3) {
+        operands[3] = Operand::Reg {
+            file: RegFile::Vector,
+            first: *index,
+            last: *index,
+        };
+    }
+    lower_ternary_op(op, &operands)
 }
 
 /// Global offsets are signed 24-bit from GFX12 on (LLVM's `validateFlatOffset`).
@@ -1265,6 +1281,27 @@ mod tests {
             count,
             (1, "v_ldexp_f32".into(), "unsupported operand count")
         );
+    }
+
+    #[test]
+    fn lowers_an_align_count_written_as_a_low_half() {
+        let with = |line: &str| COPY.replace("v_lshlrev_b32_e32 v0, 2, v0", line);
+
+        let half = lower(&with("v_alignbit_b32 v1, v2, v3, v4.l")).unwrap();
+        let whole = lower(&with("v_alignbit_b32 v1, v2, v3, v4")).unwrap();
+        assert_eq!(
+            half.instructions.as_slice()[1],
+            whole.instructions.as_slice()[1]
+        );
+        assert!(lower(&with("v_alignbyte_b32 v1, v2, v3, v4.l")).is_ok());
+
+        // No other source is written as a half.
+        let source = instruction_error(&with("v_alignbit_b32 v1, v2.l, v3, v4"));
+        let reason = "expected a VGPR, an SGPR or a constant first source";
+        assert_eq!(source, (1, "v_alignbit_b32".into(), reason));
+        let other = instruction_error(&with("v_add3_u32 v1, v2, v3, v4.l"));
+        let reason = "expected a VGPR, an SGPR or a constant third source";
+        assert_eq!(other, (1, "v_add3_u32".into(), reason));
     }
 
     #[test]

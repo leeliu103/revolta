@@ -74,6 +74,9 @@ fn operand(text: &str) -> Option<Operand> {
     if text.starts_with(".L") {
         return Some(Operand::Label(text.into()));
     }
+    if let Some(index) = text.strip_prefix('v').and_then(|v| v.strip_suffix(".l")) {
+        return index.parse().ok().map(Operand::LowHalf);
+    }
     if text.contains('.') {
         let value = text.parse::<f32>().ok()?;
         return INLINE_FLOATS
@@ -308,6 +311,14 @@ mod tests {
 
         let operands = [vgpr(1), Operand::Ttmp(9)];
         assert_eq!(kernel.instructions[1], instr("v_mov_b32_e32", &operands));
+    }
+
+    #[test]
+    fn parses_the_low_half_of_a_vgpr() {
+        assert_eq!(operand("v32.l"), Some(Operand::LowHalf(32)));
+        assert_eq!(operand("v32.h"), None);
+        assert_eq!(operand("s32.l"), None);
+        assert_eq!(operand("v[2:3].l"), None);
     }
 
     #[test]

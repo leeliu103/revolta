@@ -333,6 +333,10 @@ pub enum TernaryOp {
     Bfi32,
     /// `Bfe32`'s field, sign-extended from its top bit.
     BfeI32,
+    /// The low word of the 64-bit `src0:src1` shifted right by `src2`.
+    AlignBit32,
+    /// The low word of the 64-bit `src0:src1` shifted right by `src2 & 3` bytes.
+    AlignByte32,
     /// The low word of `MulU32U24`'s product plus `src2`.
     MadU32U24,
     /// The low word of `MulI32I24`'s product plus `src2`.

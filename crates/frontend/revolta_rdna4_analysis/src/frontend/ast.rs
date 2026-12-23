@@ -38,6 +38,8 @@ pub enum Operand {
         first: u32,
         last: u32,
     },
+    /// The low 16 bits of one VGPR, written `v3.l`.
+    LowHalf(u32),
     /// A trap temporary register, `ttmp0` to `ttmp15`.
     Ttmp(u8),
     /// The low half of the vector condition code: one bit per lane of a 32-lane wave.
