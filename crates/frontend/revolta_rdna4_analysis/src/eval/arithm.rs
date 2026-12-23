@@ -46,6 +46,14 @@ fn operand_type(op: BinOp) -> OperandType {
     }
 }
 
+fn ternary_operand_type(op: TernaryOp) -> OperandType {
+    if op.is_f32() {
+        OperandType::F32
+    } else {
+        OperandType::Word
+    }
+}
+
 /// `src0 op src1` in `lane`, each source read as `op`'s operand type.
 pub(super) fn evaluate_bin_op(
     arena: &mut ExprArena,
@@ -415,7 +423,7 @@ pub(super) fn evaluate_dual_half(
     Ok((half.dst(), value))
 }
 
-/// `op(srcs)` in `lane`, each source read as a word.
+/// `op(srcs)` in `lane`, each source read as `op`'s operand type.
 pub(super) fn evaluate_ternary_op(
     arena: &mut ExprArena,
     registers: &WaveRegisters,
@@ -423,11 +431,17 @@ pub(super) fn evaluate_ternary_op(
     op: TernaryOp,
     srcs: [Vop3Src; 3],
 ) -> Result<ExprId, EvalError> {
-    let [a, b, c] = srcs.map(|src| registers.read_src(arena, lane, src));
+    let [a, b, c] = srcs.map(|src| match ternary_operand_type(op) {
+        OperandType::Word => registers.read_src(arena, lane, src),
+        OperandType::F32 => registers.read_f32_src(arena, lane, src),
+    });
     let (a, b, c) = (a?, b?, c?);
 
     // Integer operations need concrete words: a symbolic value is a float, without known bits.
-    concrete_words(arena, lane, [a, b, c])?;
+    if matches!(ternary_operand_type(op), OperandType::Word) {
+        concrete_words(arena, lane, [a, b, c])?;
+    }
+    let min_max = if op.is_f32() { F32 } else { U32 };
     Ok(match op {
         TernaryOp::AddLShl32 => {
             let sum = arena.add(U32, a, b);
@@ -505,15 +519,15 @@ pub(super) fn evaluate_ternary_op(
             let [a, b, c] = [a, b, c].map(|word| word as i32);
             a.min(b).max(a.max(b).min(c)) as u32
         })?,
-        TernaryOp::Min3U32 => {
-            let ab = arena.min(U32, a, b);
-            arena.min(U32, ab, c)
+        TernaryOp::Min3U32 | TernaryOp::Min3F32 => {
+            let ab = arena.min(min_max, a, b);
+            arena.min(min_max, ab, c)
         }
-        TernaryOp::Max3U32 => {
-            let ab = arena.max(U32, a, b);
-            arena.max(U32, ab, c)
+        TernaryOp::Max3U32 | TernaryOp::Max3F32 => {
+            let ab = arena.max(min_max, a, b);
+            arena.max(min_max, ab, c)
         }
-        TernaryOp::Med3U32 => arena.median3(U32, a, b, c),
+        TernaryOp::Med3U32 | TernaryOp::Med3F32 => arena.median3(min_max, a, b, c),
     })
 }
 
@@ -1221,6 +1235,27 @@ mod tests {
 
         assert_eq!(of(TernaryOp::Med3U32, [7, 7, 2]), Some(7));
         assert_eq!(of(TernaryOp::Med3I32, [2, 7, 2]), Some(2));
+    }
+
+    #[test]
+    fn takes_the_minimum_maximum_and_median_of_three_floats() {
+        let mut arena = ExprArena::new();
+        let name = arena.intern_string("a");
+        let [x, y] = [0, 1].map(|index| arena.input_element(name, index));
+        let mut registers = WaveRegisters::default();
+        registers.write_vgpr(3, Vgpr(1), x).unwrap();
+        registers.write_vgpr(3, Vgpr(2), y).unwrap();
+
+        // A float operation reads a constant as the float its bits encode: 0x40000000 is 2.0.
+        let two = Vop3Src::Inline(0x4000_0000);
+        let srcs = [Vop3Src::Vgpr(Vgpr(1)), Vop3Src::Vgpr(Vgpr(2)), two];
+        let mut of = |op| {
+            let result = evaluate_ternary_op(&mut arena, &registers, 3, op, srcs).unwrap();
+            arena.display_expr(result)
+        };
+        assert_eq!(of(TernaryOp::Min3F32), "min(min(a[0], a[1]), 2)");
+        assert_eq!(of(TernaryOp::Max3F32), "max(max(a[0], a[1]), 2)");
+        assert_eq!(of(TernaryOp::Med3F32), "med3(a[0], a[1], 2)");
     }
 
     #[test]

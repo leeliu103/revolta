@@ -272,6 +272,15 @@ fn lower_instruction(
         ("v_max3_u32", operands) => lower_ternary_op(ir::TernaryOp::Max3U32, operands),
         ("v_med3_i32", operands) => lower_ternary_op(ir::TernaryOp::Med3I32, operands),
         ("v_med3_u32", operands) => lower_ternary_op(ir::TernaryOp::Med3U32, operands),
+        // `minimum3`/`maximum3` differ from `min3_num`/`max3_num` only on NaN, which Revolta's
+        // reals do not have.
+        ("v_min3_num_f32" | "v_minimum3_f32", operands) => {
+            lower_ternary_op(ir::TernaryOp::Min3F32, operands)
+        }
+        ("v_max3_num_f32" | "v_maximum3_f32", operands) => {
+            lower_ternary_op(ir::TernaryOp::Max3F32, operands)
+        }
+        ("v_med3_num_f32", operands) => lower_ternary_op(ir::TernaryOp::Med3F32, operands),
         (
             opcode @ ("v_add_co_u32"
             | "v_sub_co_u32"

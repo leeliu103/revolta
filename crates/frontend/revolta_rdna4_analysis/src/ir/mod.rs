@@ -309,8 +309,8 @@ pub enum UnaryOp {
     RcpF32,
 }
 
-/// A VOP3 operation of three sources, which reads them as words. Shift counts and the field
-/// offset and width use their low five bits.
+/// A VOP3 operation of three sources: the f32 ops read them as floats, the others as words.
+/// Shift counts and the field offset and width use their low five bits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TernaryOp {
     /// `(src0 + src1) << src2`.
@@ -348,6 +348,16 @@ pub enum TernaryOp {
     /// The median of the three sources.
     Med3I32,
     Med3U32,
+    Min3F32,
+    Max3F32,
+    Med3F32,
+}
+
+impl TernaryOp {
+    /// Whether the operation reads its sources as f32s rather than as words.
+    pub fn is_f32(self) -> bool {
+        matches!(self, Self::Min3F32 | Self::Max3F32 | Self::Med3F32)
+    }
 }
 
 /// A 32-bit vector add or subtract with a carry (or borrow) out, and for `Addc`, `Subb` and
