@@ -340,6 +340,13 @@ pub enum LoweredInstr {
         addr: Vgpr,
         offset: u16,
     },
+    /// Each lane reads `src` from the lane selected by its byte address plus `offset`.
+    DsBPermute {
+        dst: Vgpr,
+        addr: Vgpr,
+        src: Vgpr,
+        offset: u16,
+    },
     /// `global_inv` drops the cached global memory, which changes no modeled state. It counts on
     /// the load counter as a load does, without writing a register.
     GlobalInv,
@@ -385,6 +392,7 @@ impl LoweredInstr {
             Self::GlobalInv => "global_inv",
             Self::DsStore { .. } => "ds_store",
             Self::DsLoad { .. } => "ds_load",
+            Self::DsBPermute { .. } => "ds_bpermute_b32",
             Self::WaitCnt { .. } => "s_wait",
             Self::BarrierSignal => "s_barrier_signal",
             Self::BarrierWait => "s_barrier_wait",

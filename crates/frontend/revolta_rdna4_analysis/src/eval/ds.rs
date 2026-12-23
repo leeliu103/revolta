@@ -1,6 +1,6 @@
 //! DS instructions as the LDS performs them for one wave: issued in order into the wave's
-//! `dscnt` queue, which `Interpreter::wait_ds` completes. Their data moves at issue; a load's
-//! destinations stay pending until it completes.
+//! `dscnt` queue, which `Interpreter::wait_ds` completes. Their data moves at issue; a load's or
+//! lane exchange's destinations stay pending until it completes.
 
 use std::collections::BTreeMap;
 
@@ -32,6 +32,15 @@ impl Interpreter<'_> {
             LoweredInstr::DsLoad { dst, addr, offset } => {
                 self.ds_load(wave, dst, addr, offset)?;
                 dst.regs().to_vec()
+            }
+            LoweredInstr::DsBPermute {
+                dst,
+                addr,
+                src,
+                offset,
+            } => {
+                self.ds_bpermute(wave, dst, addr, src, offset)?;
+                vec![dst]
             }
             _ => unreachable!("only DS instructions are issued to the LDS"),
         };
@@ -68,6 +77,33 @@ impl Interpreter<'_> {
             let loaded_values = self.lds.read(start_address, word_count)?;
             let registers = &mut self.waves[wave].registers;
             registers.start_vector_load(lane, destination_regs, &loaded_values)?;
+        }
+        Ok(())
+    }
+
+    /// Gather register values across the wave's lanes, pending until `dscnt` establishes the
+    /// exchange's completion.
+    fn ds_bpermute(
+        &mut self,
+        wave: WaveId,
+        dst: Vgpr,
+        addr: Vgpr,
+        src: Vgpr,
+        offset: u16,
+    ) -> Result<(), EvalError> {
+        let registers = &mut self.waves[wave].registers;
+        let mut values = Vec::with_capacity(LANES);
+
+        // Read every source before changing destinations, which may overlap `addr` or `src`.
+        for lane in 0..LANES {
+            let address = registers.read_concrete_address_vgpr(&self.arena, lane, addr)?;
+            // RDNA 4 uses index bits [6:2] to select the source lane; no LDS memory is accessed.
+            let source_lane = ((address.wrapping_add(u32::from(offset)) >> 2) & 31) as usize;
+            values.push((lane, registers.read_vgpr(source_lane, src)?));
+        }
+
+        for (lane, value) in values {
+            registers.start_vector_load(lane, &[dst], &[value])?;
         }
         Ok(())
     }
@@ -224,6 +260,55 @@ mod tests {
         assert_eq!(
             run(&["ds_load_b32 v2, v0 offset:256"]).err(),
             Some(unwritten)
+        );
+    }
+
+    #[test]
+    fn a_lane_exchange_reads_the_lane_its_index_selects() {
+        // v1 is each lane's byte index with bit 2 flipped: the index of the lane next to it.
+        let exchanged = |exchange: &str, reg: u8, lane: usize| {
+            let lines = ["v_xor_b32_e32 v1, 4, v0", exchange, "s_wait_dscnt 0x0"];
+            let interp = run(&lines).unwrap();
+            let word = interp.waves[WAVE].registers.read_vgpr(lane, Vgpr(reg));
+            interp.arena.as_int_const(word.unwrap())
+        };
+
+        // Work-item 32's index 132 selects lane 33 modulo 32, which holds 4 * 33.
+        assert_eq!(exchanged("ds_bpermute_b32 v2, v1, v0", 2, 0), Some(132));
+        assert_eq!(exchanged("ds_bpermute_b32 v2, v1, v0", 2, 5), Some(144));
+
+        // The offset is added first: lane 31 reads lane 30 + 2, which wraps to lane 0.
+        let offset = "ds_bpermute_b32 v2, v1, v0 offset:8";
+        assert_eq!(exchanged(offset, 2, 31), Some(128));
+
+        // Every lane's data is read before any lane is written.
+        assert_eq!(exchanged("ds_bpermute_b32 v0, v1, v0", 0, 5), Some(144));
+
+        // An index register no word was written to selects no lane.
+        let unwritten = EvalError::UninitializedVgpr {
+            lane: 0,
+            reg: Vgpr(3),
+        };
+        assert_eq!(run(&["ds_bpermute_b32 v2, v3, v0"]).err(), Some(unwritten));
+    }
+
+    #[test]
+    fn a_lane_exchange_is_pending_until_its_wait_and_accesses_no_lds_word() {
+        let lines = ["v_xor_b32_e32 v1, 4, v0", "ds_bpermute_b32 v2, v1, v0"];
+        let issued = run(&lines).unwrap();
+        let pending = EvalError::PendingVgpr {
+            lane: 0,
+            reg: Vgpr(2),
+        };
+        let exchanged = issued.waves[WAVE].registers.read_vgpr(0, Vgpr(2));
+        assert_eq!(exchanged.err(), Some(pending));
+        assert_eq!(issued.waves[WAVE].ds_in_flight.len(), 1);
+
+        let waited = run(&[lines[0], lines[1], "s_wait_dscnt 0x0"]).unwrap();
+        assert!(waited.waves[WAVE].ds_in_flight.is_empty());
+        let dump = waited.finish(revolta_graph::Terminal::Completed).0.dump();
+        assert!(
+            dump.contains("op a0 ds issuer=t1 pc3 issue=e0 complete=e1 tracking=[g0] effects=0")
         );
     }
 

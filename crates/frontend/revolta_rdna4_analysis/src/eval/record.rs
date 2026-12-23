@@ -103,7 +103,8 @@ impl Interpreter<'_> {
         Ok(same_value(&self.arena, a, b))
     }
 
-    /// The LDS words the instruction accesses in every lane, in lane order.
+    /// The LDS words the instruction accesses in every lane, in lane order. A lane exchange
+    /// accesses no LDS memory.
     fn ds_words(
         &self,
         wave: WaveId,
@@ -136,6 +137,7 @@ impl Interpreter<'_> {
                     }
                 }
             }
+            LoweredInstr::DsBPermute { .. } => {}
             _ => unreachable!("only DS instructions are issued to the LDS"),
         }
         Ok(words)

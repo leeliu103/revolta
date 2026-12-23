@@ -234,6 +234,12 @@ fn lower_instruction(instruction: &Instruction) -> Result<LoweredInstr, &'static
             addr: vgpr(addr).ok_or("expected one address VGPR")?,
             offset: lds_offset(offset)?,
         }),
+        ("ds_bpermute_b32", [dst, addr, src, offset @ ..]) => Ok(DsBPermute {
+            dst: vgpr(dst).ok_or("expected one destination VGPR")?,
+            addr: vgpr(addr).ok_or("expected one address VGPR")?,
+            src: vgpr(src).ok_or("expected one source VGPR")?,
+            offset: lds_offset(offset)?,
+        }),
         // RDNA 4's S_WAIT_LOADCNT and S_WAIT_DSCNT read SIMM16[5:0], S_WAIT_KMCNT SIMM16[4:0].
         ("s_wait_loadcnt", [count]) => Ok(WaitCnt {
             loadcnt: Some(wait_count(count, 63)?),
@@ -278,6 +284,7 @@ fn lower_instruction(instruction: &Instruction) -> Result<LoweredInstr, &'static
             | "v_cndmask_b32_e64"
             | "ds_store_b32"
             | "ds_load_b32"
+            | "ds_bpermute_b32"
             | "s_wait_loadcnt"
             | "s_wait_dscnt"
             | "s_wait_kmcnt"
@@ -771,6 +778,7 @@ mod tests {
         let lines = [
             "ds_store_b32 v1, v2",
             "ds_load_b32 v3, v0 offset:8",
+            "ds_bpermute_b32 v4, v3, v1 offset:4",
             "s_wait_dscnt 0x1",
             "s_wait_loadcnt_dscnt 0x203",
         ];
@@ -792,10 +800,16 @@ mod tests {
                 addr: Vgpr(0),
                 offset: 8,
             },
+            DsBPermute {
+                dst: Vgpr(4),
+                addr: Vgpr(3),
+                src: Vgpr(1),
+                offset: 4,
+            },
             wait(None, Some(1)),
             wait(Some(2), Some(3)),
         ];
-        assert_eq!(kernel.instructions.as_slice()[1..5], expected);
+        assert_eq!(kernel.instructions.as_slice()[1..6], expected);
 
         // A combined wait with a bit outside its two counts.
         let wide = COPY.replace(shift, "s_wait_loadcnt_dscnt 0x40");

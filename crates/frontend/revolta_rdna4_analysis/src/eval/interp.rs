@@ -155,7 +155,9 @@ impl<'a> Interpreter<'a> {
             | LoweredInstr::BarrierSignal
             | LoweredInstr::Clause
             | LoweredInstr::DelayAlu => self.execute_scalar(wave, instruction)?,
-            LoweredInstr::DsStore { .. } | LoweredInstr::DsLoad { .. } => {
+            LoweredInstr::DsStore { .. }
+            | LoweredInstr::DsLoad { .. }
+            | LoweredInstr::DsBPermute { .. } => {
                 self.execute_ds(wave, pc, instruction)?;
             }
             // Every other instruction computes register values or accesses global memory.
@@ -220,6 +222,7 @@ impl<'a> Interpreter<'a> {
             | LoweredInstr::GlobalInv
             | LoweredInstr::DsStore { .. }
             | LoweredInstr::DsLoad { .. }
+            | LoweredInstr::DsBPermute { .. }
             | LoweredInstr::BarrierSignal
             | LoweredInstr::BarrierWait
             | LoweredInstr::WaitCnt { .. }
