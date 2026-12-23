@@ -181,3 +181,17 @@ fn the_exp2_range_kernel_writes_its_expected_outputs() {
         ],
     );
 }
+
+// Test integer word comparisons of symbolic f32 values, which hold exactly when the reals are
+// equal, against the expected outputs in word_compare_ops.out.
+#[test]
+fn the_word_compare_ops_kernel_writes_its_expected_outputs() {
+    common::rdna4::check_run(
+        "success/word_compare_ops",
+        &[
+            array("a", 0x10000, ArrayKind::Input),
+            array("b", 0x20000, ArrayKind::Input),
+            array_of("out", 0x30000, 4 * 64, ArrayKind::Output(F32)),
+        ],
+    );
+}
