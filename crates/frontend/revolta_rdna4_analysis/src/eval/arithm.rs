@@ -1,12 +1,13 @@
 //! Vector ALU arithmetic: the value of a binary operation in one lane.
 
-use revolta_expr::arithmetic::{exponent, select};
+use revolta_expr::arithmetic::encoding::FloatFormat;
+use revolta_expr::arithmetic::{compare, exponent, select};
 use revolta_expr::symbolic_full::{self, ExprArena, ExprId, Type, Width};
 
 use crate::ir::{BinOp, CmpOp, DualHalf, LaneMask, TernaryOp, UnaryOp, Vgpr, Vop3Src};
 
 use super::EvalError;
-use super::wave::{WaveRegisters, concrete_word};
+use super::wave::{WaveRegisters, as_f32, concrete_word};
 use super::word_select::{is_word, select_words, word_select};
 
 const F32: Type = Type::Float(Width(32));
@@ -62,7 +63,15 @@ pub(super) fn evaluate_bin_op(
     })
 }
 
-/// The boolean `src0 op src1` in `lane`, each source read as an f32.
+fn cmp_operand_type(op: CmpOp) -> OperandType {
+    if op.is_f32() {
+        OperandType::F32
+    } else {
+        OperandType::Word
+    }
+}
+
+/// The boolean `src0 op src1` in `lane`, each source read as `op`'s operand type.
 pub(super) fn evaluate_cmp(
     arena: &mut ExprArena,
     registers: &WaveRegisters,
@@ -71,9 +80,76 @@ pub(super) fn evaluate_cmp(
     src0: Vop3Src,
     src1: Vgpr,
 ) -> Result<ExprId, EvalError> {
-    let a = registers.read_f32_src(arena, lane, src0)?;
-    let b = registers.read_f32(arena, lane, src1)?;
+    let (a, b) = match cmp_operand_type(op) {
+        OperandType::Word => (
+            registers.read_src(arena, lane, src0)?,
+            registers.read_vgpr(lane, src1)?,
+        ),
+        OperandType::F32 => (
+            registers.read_f32_src(arena, lane, src0)?,
+            registers.read_f32(arena, lane, src1)?,
+        ),
+    };
+    compare(arena, lane, op, a, b)
+}
+
+/// `evaluate_cmp` over VOP3 sources.
+pub(super) fn evaluate_cmp_e64(
+    arena: &mut ExprArena,
+    registers: &WaveRegisters,
+    lane: usize,
+    op: CmpOp,
+    src0: Vop3Src,
+    src1: Vop3Src,
+) -> Result<ExprId, EvalError> {
+    let (a, b) = match cmp_operand_type(op) {
+        OperandType::Word => (
+            registers.read_src(arena, lane, src0)?,
+            registers.read_src(arena, lane, src1)?,
+        ),
+        OperandType::F32 => (
+            registers.read_f32_src(arena, lane, src0)?,
+            registers.read_f32_src(arena, lane, src1)?,
+        ),
+    };
+    compare(arena, lane, op, a, b)
+}
+
+/// The bitwise (in)equality of two f32 words of which one is symbolic, the shared bit equality
+/// of floats over each word read as an f32 (a word select as the select of its words' floats).
+fn compare_real_words(arena: &mut ExprArena, equal: bool, a: ExprId, b: ExprId) -> Option<ExprId> {
+    if concrete_word(arena, a).is_some() && concrete_word(arena, b).is_some() {
+        return None;
+    }
+    let a = as_f32(arena, a)?;
+    let b = as_f32(arena, b)?;
+    compare::bits_equality(arena, FloatFormat::F32, equal, a, b)
+        .ok()
+        .flatten()
+}
+
+/// An integer comparison needs concrete words, which it reinterprets as `op`'s signedness.
+fn compare(
+    arena: &mut ExprArena,
+    lane: usize,
+    op: CmpOp,
+    a: ExprId,
+    b: ExprId,
+) -> Result<ExprId, EvalError> {
+    if matches!(op, CmpOp::EqU32 | CmpOp::NeU32)
+        && let Some(predicate) = compare_real_words(arena, op == CmpOp::EqU32, a, b)
+    {
+        return Ok(predicate);
+    }
+    let words = |arena: &ExprArena| match (concrete_word(arena, a), concrete_word(arena, b)) {
+        (Some(a), Some(b)) => Ok((a, b)),
+        _ => Err(EvalError::SymbolicWord { lane }),
+    };
+    let unsigned = |arena: &ExprArena| words(arena).map(|(a, b)| a.cmp(&b));
+
     Ok(match op {
+        CmpOp::EqU32 => arena.bool_val(unsigned(arena)?.is_eq()),
+        CmpOp::NeU32 => arena.bool_val(unsigned(arena)?.is_ne()),
         CmpOp::GtF32 => arena.gt(F32, a, b),
     })
 }
@@ -485,6 +561,44 @@ mod tests {
         let scaled = evaluate_ldexp_f32(&mut arena, &registers, 3, reg(1), reg(5)).unwrap();
         let sides = "((-126 > a[0]) ? (a[0] * 0.00000000000000000005421010862427522) : (a[0] * 1))";
         assert_eq!(arena.display_expr(scaled), sides);
+    }
+
+    #[test]
+    fn compares_words_by_their_bits() {
+        let mut arena = ExprArena::new();
+        let name = arena.intern_string("a");
+        let [x, y] = [0, 1].map(|index| arena.input_element(name, index));
+        let seven = arena.int(7);
+        let mut registers = WaveRegisters::default();
+        registers.write_vgpr(3, Vgpr(1), x).unwrap();
+        registers.write_vgpr(3, Vgpr(2), y).unwrap();
+        registers.write_vgpr(3, Vgpr(3), seven).unwrap();
+        let [x, y, seven] = [1, 2, 3].map(|reg| Vop3Src::Vgpr(Vgpr(reg)));
+
+        let mut compared = |op, src0, src1| {
+            let predicate = evaluate_cmp_e64(&mut arena, &registers, 3, op, src0, src1);
+            predicate.map(|predicate| arena.display_expr(predicate))
+        };
+        // Two concrete words compare bitwise.
+        assert_eq!(
+            compared(CmpOp::EqU32, seven, Vop3Src::Inline(7)).unwrap(),
+            "true"
+        );
+        assert_eq!(
+            compared(CmpOp::NeU32, seven, Vop3Src::Inline(7)).unwrap(),
+            "false"
+        );
+
+        // A symbolic word is a real: its bits equal another float's exactly when the reals do.
+        assert_eq!(compared(CmpOp::EqU32, x, y).unwrap(), "(a[0] == a[1])");
+        assert_eq!(compared(CmpOp::NeU32, x, y).unwrap(), "(a[0] != a[1])");
+        assert_eq!(compared(CmpOp::EqU32, x, x).unwrap(), "true");
+        let zero = compared(CmpOp::EqU32, x, Vop3Src::Inline(0));
+        assert_eq!(zero.unwrap(), "(a[0] == 0)");
+
+        // No real has a NaN's bits.
+        let nan = compared(CmpOp::EqU32, x, Vop3Src::Inline(0x7fc0_0000));
+        assert_eq!(nan, Err(EvalError::SymbolicWord { lane: 3 }));
     }
 
     #[test]

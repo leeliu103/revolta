@@ -168,6 +168,8 @@ fn lower_instruction(instruction: &Instruction) -> Result<LoweredInstr, &'static
                 .ok_or("expected a VGPR, an SGPR or a constant second source")?,
         }),
         ("v_cmp_gt_f32_e32", operands) => lower_cmp(ir::CmpOp::GtF32, operands),
+        ("v_cmp_eq_u32_e64", operands) => lower_cmp_e64(ir::CmpOp::EqU32, operands),
+        ("v_cmp_ne_u32_e64", operands) => lower_cmp_e64(ir::CmpOp::NeU32, operands),
         ("v_cndmask_b32_e64", [dst, src0, src1, mask]) => Ok(CndMask32E64 {
             dst: vgpr(dst).ok_or("expected one destination VGPR")?,
             src0: bin_op_source(src0)
@@ -385,6 +387,18 @@ fn lower_cmp(op: ir::CmpOp, operands: &[Operand]) -> Result<LoweredInstr, &'stat
         src0: bin_op_source(src0)
             .ok_or("expected a VGPR, an SGPR or a 32-bit constant first source")?,
         src1: vgpr(src1).ok_or("expected one VGPR second source")?,
+    })
+}
+
+fn lower_cmp_e64(op: ir::CmpOp, operands: &[Operand]) -> Result<LoweredInstr, &'static str> {
+    let [dst, src0, src1] = operands else {
+        return Err("unsupported operand count");
+    };
+    Ok(LoweredInstr::CmpE64 {
+        op,
+        dst: lane_mask(dst).ok_or("expected vcc_lo or an SGPR destination")?,
+        src0: bin_op_source(src0).ok_or("expected a VGPR, an SGPR or a constant first source")?,
+        src1: bin_op_source(src1).ok_or("expected a VGPR, an SGPR or a constant second source")?,
     })
 }
 
@@ -806,6 +820,30 @@ mod tests {
         assert_eq!(to_sgpr, (1, opcode(), "expected vcc_lo"));
         let scalar = error("v_cmp_gt_f32_e32 vcc_lo, v0, s3");
         assert_eq!(scalar, (1, opcode(), "expected one VGPR second source"));
+    }
+
+    #[test]
+    fn lowers_a_comparison_into_vcc_or_an_sgpr() {
+        let with = |line: &str| COPY.replace("v_lshlrev_b32_e32 v0, 2, v0", line);
+        let compare = |op, dst| CmpE64 {
+            op,
+            dst,
+            src0: Vop3Src::Vgpr(Vgpr(2)),
+            src1: Vop3Src::Vgpr(Vgpr(1)),
+        };
+
+        let kernel = lower(&with("v_cmp_eq_u32_e64 s2, v2, v1")).unwrap();
+        let equal = compare(ir::CmpOp::EqU32, LaneMask::Sgpr(Sgpr(2)));
+        assert_eq!(kernel.instructions.as_slice()[1], equal);
+
+        let kernel = lower(&with("v_cmp_ne_u32_e64 vcc_lo, v2, v1")).unwrap();
+        let differ = compare(ir::CmpOp::NeU32, LaneMask::Vcc);
+        assert_eq!(kernel.instructions.as_slice()[1], differ);
+
+        // A wave of 32 lanes has no mask in an SGPR pair.
+        let in_pair = instruction_error(&with("v_cmp_eq_u32_e64 s[2:3], v2, v1"));
+        let reason = "expected vcc_lo or an SGPR destination";
+        assert_eq!(in_pair, (1, "v_cmp_eq_u32_e64".into(), reason));
     }
 
     #[test]

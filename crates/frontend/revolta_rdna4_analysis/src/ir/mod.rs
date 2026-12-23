@@ -55,17 +55,30 @@ pub enum ScalarOp32 {
     LShrB32,
 }
 
-/// A lane mask that selects one bit per lane of a 32-lane wave: VCC's low half or an SGPR.
+/// A lane mask that selects or receives one bit per lane of a 32-lane wave: VCC's low half or
+/// an SGPR.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LaneMask {
     Vcc,
     Sgpr(Sgpr),
 }
 
-/// A VOPC comparison of two sources, read as f32s.
+/// A VOPC comparison of two sources, read as f32s or, for the integer ops, as words.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CmpOp {
+    EqU32,
+    NeU32,
     GtF32,
+}
+
+impl CmpOp {
+    /// Whether the comparison reads its sources as f32s rather than as words.
+    pub fn is_f32(self) -> bool {
+        match self {
+            Self::EqU32 | Self::NeU32 => false,
+            Self::GtF32 => true,
+        }
+    }
 }
 
 /// The SGPRs a scalar load writes, one per 32 bits: a single SGPR, or an aligned tuple of two,
@@ -247,6 +260,13 @@ pub enum LoweredInstr {
         src0: Vop3Src,
         src1: Vgpr,
     },
+    /// Sets each lane's bit of VCC or an SGPR mask to `src0 op src1`.
+    CmpE64 {
+        op: CmpOp,
+        dst: LaneMask,
+        src0: Vop3Src,
+        src1: Vop3Src,
+    },
     /// `dst = src0 * 2^src1` in each lane, `src1` an i32.
     LdexpF32 {
         dst: Vgpr,
@@ -331,7 +351,7 @@ impl LoweredInstr {
             Self::BinOp { .. } => "vector op",
             Self::UnaryOp { .. } => "vector op (1 source)",
             Self::TernaryOp { .. } => "vector op (3 sources)",
-            Self::Cmp { .. } => "v_cmp",
+            Self::Cmp { .. } | Self::CmpE64 { .. } => "v_cmp",
             Self::LdexpF32 { .. } => "v_ldexp_f32",
             Self::CndMask32E64 { .. } => "v_cndmask_b32 (e64)",
             Self::FmaF32 { .. } => "v_fma_f32",

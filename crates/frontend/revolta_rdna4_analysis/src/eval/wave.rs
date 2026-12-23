@@ -80,10 +80,20 @@ enum RegValue {
     Pending(ExprId),
 }
 
+/// ScalarValue distinguishes one stored value from 32 separate lane predicates.
+/// For a single value, the inner RegValue tracks whether it can be read.
+#[derive(Debug, Clone, PartialEq)]
+enum ScalarValue {
+    /// One value, with RegValue tracking whether it is ready, pending or unwritten.
+    /// The wrapper leaves the value unchanged; it may be concrete or symbolic.
+    Word(RegValue),
+    LaneMask(Box<[ExprId]>),
+}
+
 /// A wave's registers: one value per SGPR, and in each lane one per VGPR and the VCC bit.
 #[derive(Debug)]
 pub(crate) struct WaveRegisters {
-    scalar: [RegValue; SGPRS],
+    scalar: [ScalarValue; SGPRS],
     vector: Vec<LaneRegisters>,
 }
 
@@ -101,7 +111,7 @@ impl Default for WaveRegisters {
             vcc: None,
         };
         Self {
-            scalar: [RegValue::Uninitialized; SGPRS],
+            scalar: std::array::from_fn(|_| ScalarValue::Word(RegValue::Uninitialized)),
             vector: vec![lane; LANES],
         }
     }
@@ -109,11 +119,14 @@ impl Default for WaveRegisters {
 
 impl WaveRegisters {
     /// Read an initialized scalar value whose load has completed.
+    /// Reject symbolic lane masks, which must be read as individual lane predicates,
+    /// because their comparison results are not yet known.
     pub fn read_sgpr(&self, reg: Sgpr) -> Result<ExprId, EvalError> {
-        match self.scalar[usize::from(reg.0)] {
-            RegValue::Ready(value) => Ok(value),
-            RegValue::Pending(_) => Err(EvalError::PendingSgpr(reg)),
-            RegValue::Uninitialized => Err(EvalError::UninitializedSgpr(reg)),
+        match &self.scalar[usize::from(reg.0)] {
+            ScalarValue::Word(RegValue::Ready(value)) => Ok(*value),
+            ScalarValue::Word(RegValue::Pending(_)) => Err(EvalError::PendingSgpr(reg)),
+            ScalarValue::Word(RegValue::Uninitialized) => Err(EvalError::UninitializedSgpr(reg)),
+            ScalarValue::LaneMask(_) => Err(EvalError::SymbolicSgpr(reg)),
         }
     }
 
@@ -126,15 +139,16 @@ impl WaveRegisters {
     /// Write a scalar register unless a load is still writing to it.
     pub fn write_sgpr(&mut self, reg: Sgpr, value: ExprId) -> Result<(), EvalError> {
         self.check_scalar_destination(reg)?;
-        self.scalar[usize::from(reg.0)] = RegValue::Ready(value);
+        // Writing a value replaces any comparison predicates previously held here.
+        self.scalar[usize::from(reg.0)] = ScalarValue::Word(RegValue::Ready(value));
         Ok(())
     }
 
-    /// Allow a write to replace a value, but not an unfinished load.
+    /// Allow a write to replace a value or mask, but not an unfinished load.
     fn check_scalar_destination(&self, reg: Sgpr) -> Result<(), EvalError> {
         match self.scalar[usize::from(reg.0)] {
-            RegValue::Pending(_) => Err(EvalError::PendingSgpr(reg)),
-            RegValue::Ready(_) | RegValue::Uninitialized => Ok(()),
+            ScalarValue::Word(RegValue::Pending(_)) => Err(EvalError::PendingSgpr(reg)),
+            _ => Ok(()),
         }
     }
 
@@ -150,7 +164,7 @@ impl WaveRegisters {
         }
 
         for (reg, value) in dst.into_iter().zip(values) {
-            self.scalar[usize::from(reg.0)] = RegValue::Pending(value);
+            self.scalar[usize::from(reg.0)] = ScalarValue::Word(RegValue::Pending(value));
         }
         Ok(())
     }
@@ -159,8 +173,8 @@ impl WaveRegisters {
     pub(super) fn finish_scalar_load(&mut self, dst: &[Sgpr]) {
         for reg in dst {
             let value = &mut self.scalar[usize::from(reg.0)];
-            if let RegValue::Pending(loaded) = *value {
-                *value = RegValue::Ready(loaded);
+            if let ScalarValue::Word(RegValue::Pending(loaded)) = *value {
+                *value = ScalarValue::Word(RegValue::Ready(loaded));
             }
         }
     }
@@ -270,7 +284,37 @@ impl WaveRegisters {
             .ok_or(EvalError::UninitializedVcc { lane })
     }
 
-    /// Read a lane's predicate from VCC or an SGPR, whose word holds bit `i` for lane `i`.
+    /// Store one comparison predicate per lane in VCC or an SGPR. An SGPR retains a concrete
+    /// mask as an ordinary word, bit `i` for lane `i`.
+    pub fn write_lane_mask(
+        &mut self,
+        arena: &mut ExprArena,
+        mask: LaneMask,
+        conditions: &[ExprId],
+    ) -> Result<(), EvalError> {
+        let LaneMask::Sgpr(reg) = mask else {
+            for (lane, &condition) in conditions.iter().enumerate() {
+                self.write_vcc(lane, condition);
+            }
+            return Ok(());
+        };
+        self.check_scalar_destination(reg)?;
+
+        // Pack known comparison results into a word; keep predicates if any bit is unknown.
+        let word = conditions
+            .iter()
+            .enumerate()
+            .try_fold(0u32, |word, (i, &bit)| {
+                arena.as_bool(bit).map(|bit| word | (u32::from(bit) << i))
+            });
+        self.scalar[usize::from(reg.0)] = match word {
+            Some(word) => ScalarValue::Word(RegValue::Ready(arena.int(i64::from(word)))),
+            None => ScalarValue::LaneMask(conditions.into()),
+        };
+        Ok(())
+    }
+
+    /// Read a lane's predicate from VCC or an SGPR; either may hold symbolic comparisons.
     pub fn read_lane_condition(
         &self,
         arena: &mut ExprArena,
@@ -280,6 +324,10 @@ impl WaveRegisters {
         match mask {
             LaneMask::Vcc => self.read_vcc(lane),
             LaneMask::Sgpr(reg) => {
+                // Read the lane's predicate, or extract its known bit.
+                if let ScalarValue::LaneMask(bits) = &self.scalar[usize::from(reg.0)] {
+                    return Ok(bits[lane]);
+                }
                 let word = self.read_sgpr_word(arena, reg)?;
                 Ok(arena.bool_val((word >> lane) & 1 == 1))
             }
@@ -405,6 +453,37 @@ pub(super) fn f32_from_bits(arena: &mut ExprArena, bits: u32) -> Option<ExprId> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_sgpr_keeps_a_lane_mask_as_predicates_or_as_a_word() {
+        let mut arena = ExprArena::new();
+        let name = arena.intern_string("a");
+        let reg = Sgpr(2);
+        let mask = LaneMask::Sgpr(reg);
+        let mut registers = WaveRegisters::default();
+
+        // Symbolic comparisons stay one predicate per lane, and are no word.
+        let symbolic: Vec<ExprId> = (0..LANES as u64)
+            .map(|lane| {
+                let element = arena.input_element(name, lane);
+                let zero = arena.int(0);
+                arena.gt(Type::Float(Width(32)), element, zero)
+            })
+            .collect();
+        registers
+            .write_lane_mask(&mut arena, mask, &symbolic)
+            .unwrap();
+        let bit = registers.read_lane_condition(&mut arena, 5, mask).unwrap();
+        assert_eq!(arena.display_expr(bit), "(a[5] > 0)");
+        assert_eq!(registers.read_sgpr(reg), Err(EvalError::SymbolicSgpr(reg)));
+
+        // Known results pack into a word, bit i for lane i; a later write replaces the mask.
+        let known: Vec<ExprId> = (0..LANES).map(|lane| arena.bool_val(lane < 4)).collect();
+        registers.write_lane_mask(&mut arena, mask, &known).unwrap();
+        assert_eq!(registers.read_sgpr_word(&arena, reg), Ok(0b1111));
+        let bit = registers.read_lane_condition(&mut arena, 5, mask).unwrap();
+        assert_eq!(arena.as_bool(bit), Some(false));
+    }
 
     #[test]
     fn a_pending_register_is_neither_read_nor_written() {

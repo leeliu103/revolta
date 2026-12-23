@@ -5,12 +5,12 @@ use revolta_expr::FullOutputs;
 use revolta_expr::symbolic_full::{ExprArena, ExprId, Type, Width};
 use revolta_graph::{EventGraph, GraphBuilder, Provenance};
 
-use crate::ir::{InstrId, LoweredInstr, LoweredKernel};
+use crate::ir::{InstrId, LaneMask, LoweredInstr, LoweredKernel};
 
 use super::EvalError;
 use super::arithm::{
-    evaluate_bin_op, evaluate_cmp, evaluate_cndmask_e64, evaluate_dual_half, evaluate_fmac,
-    evaluate_ldexp_f32, evaluate_ternary_op, evaluate_unary_op,
+    evaluate_bin_op, evaluate_cmp, evaluate_cmp_e64, evaluate_cndmask_e64, evaluate_dual_half,
+    evaluate_fmac, evaluate_ldexp_f32, evaluate_ternary_op, evaluate_unary_op,
 };
 use super::declarations::declare_orders;
 use super::global::{ArrayDef, GlobalMemory};
@@ -164,6 +164,7 @@ impl<'a> Interpreter<'a> {
             | LoweredInstr::TernaryOp { .. }
             | LoweredInstr::LdexpF32 { .. }
             | LoweredInstr::Cmp { .. }
+            | LoweredInstr::CmpE64 { .. }
             | LoweredInstr::CndMask32E64 { .. }
             | LoweredInstr::FmaF32 { .. }
             | LoweredInstr::FmacF32 { .. }
@@ -179,10 +180,19 @@ impl<'a> Interpreter<'a> {
     fn execute_value(&mut self, wave: WaveId, instruction: &LoweredInstr) -> Result<(), EvalError> {
         match instruction {
             LoweredInstr::ScalarLoad { .. } => self.execute_scalar(wave, instruction),
-            LoweredInstr::Cmp { op, src0, src1 } => self
-                .write_comparison(wave, |arena, registers, lane| {
+            LoweredInstr::Cmp { op, src0, src1 } => {
+                self.write_comparison(wave, LaneMask::Vcc, |arena, registers, lane| {
                     evaluate_cmp(arena, registers, lane, *op, *src0, *src1)
-                }),
+                })
+            }
+            LoweredInstr::CmpE64 {
+                op,
+                dst,
+                src0,
+                src1,
+            } => self.write_comparison(wave, *dst, |arena, registers, lane| {
+                evaluate_cmp_e64(arena, registers, lane, *op, *src0, *src1)
+            }),
             LoweredInstr::BinOp { .. }
             | LoweredInstr::UnaryOp { .. }
             | LoweredInstr::TernaryOp { .. }
@@ -217,21 +227,18 @@ impl<'a> Interpreter<'a> {
         }
     }
 
-    /// Evaluate a comparison in every lane, then write each lane's VCC bit.
+    /// Evaluate a comparison in every lane before writing `dst`, which may overlap a source.
     fn write_comparison(
         &mut self,
         wave: WaveId,
+        dst: LaneMask,
         evaluate: impl Fn(&mut ExprArena, &WaveRegisters, usize) -> Result<ExprId, EvalError>,
     ) -> Result<(), EvalError> {
         let registers = &mut self.waves[wave].registers;
         let conditions = (0..LANES)
             .map(|lane| evaluate(&mut self.arena, registers, lane))
             .collect::<Result<Vec<_>, _>>()?;
-
-        for (lane, condition) in conditions.into_iter().enumerate() {
-            registers.write_vcc(lane, condition);
-        }
-        Ok(())
+        registers.write_lane_mask(&mut self.arena, dst, &conditions)
     }
 
     /// Execute one instruction for a lane of `wave` selected by the caller.
