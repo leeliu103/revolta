@@ -160,6 +160,11 @@ fn lower_instruction(instruction: &Instruction) -> Result<LoweredInstr, &'static
             dst: sgpr(dst).ok_or("expected one destination SGPR")?,
             src: scalar_source(src).ok_or("expected an SGPR or a 32-bit constant source")?,
         }),
+        ("s_add_co_i32", operands) => lower_scalar_op32(ir::ScalarOp32::AddI32, operands),
+        ("s_sub_co_i32", operands) => lower_scalar_op32(ir::ScalarOp32::SubI32, operands),
+        ("s_mul_i32", operands) => lower_scalar_op32(ir::ScalarOp32::MulI32, operands),
+        ("s_mul_hi_i32", operands) => lower_scalar_op32(ir::ScalarOp32::MulHiI32, operands),
+        ("s_max_i32", operands) => lower_scalar_op32(ir::ScalarOp32::MaxI32, operands),
         ("s_and_b32", operands) => lower_scalar_op32(ir::ScalarOp32::AndB32, operands),
         ("s_lshr_b32", operands) => lower_scalar_op32(ir::ScalarOp32::LShrB32, operands),
         ("s_cselect_b32", operands) => lower_scalar_op32(ir::ScalarOp32::CSelectB32, operands),
@@ -1241,6 +1246,21 @@ mod tests {
         let reason = "expected at most one 32-bit literal";
         assert_eq!(literals, (1, "s_and_b32".into(), reason));
         assert!(lower(&with("s_lshr_b32 s2, 0x80000000, 33")).is_ok());
+    }
+
+    #[test]
+    fn lowers_the_scalar_arithmetic() {
+        let with = |line: &str| COPY.replace("v_lshlrev_b32_e32 v0, 2, v0", line);
+        let op = |line: &str| match &lower(&with(line)).unwrap().instructions.as_slice()[1] {
+            ScalarOp32 { op, .. } => *op,
+            other => panic!("expected a scalar operation, not {other:?}"),
+        };
+
+        assert_eq!(op("s_add_co_i32 s3, s3, -1"), ir::ScalarOp32::AddI32);
+        assert_eq!(op("s_sub_co_i32 s7, 0, s7"), ir::ScalarOp32::SubI32);
+        assert_eq!(op("s_mul_i32 s2, s2, s2"), ir::ScalarOp32::MulI32);
+        assert_eq!(op("s_mul_hi_i32 s14, s7, s6"), ir::ScalarOp32::MulHiI32);
+        assert_eq!(op("s_max_i32 s6, s6, s7"), ir::ScalarOp32::MaxI32);
     }
 
     #[test]

@@ -49,6 +49,17 @@ pub enum ScalarSrc {
 /// A 32-bit scalar ALU operation of two sources over words, with its effect on SCC.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScalarOp32 {
+    /// SCC is the signed overflow.
+    AddI32,
+    /// SCC is the signed overflow.
+    SubI32,
+    /// The low word of the product; SCC is unchanged.
+    MulI32,
+    /// The high word of the signed product; SCC is unchanged.
+    MulHiI32,
+    /// Signed maximum; SCC is whether src0 > src1: gfx1201 follows §6.4 of the RDNA 4 ISA,
+    /// not its §16.1, which says `>=`.
+    MaxI32,
     /// SCC is whether the result is nonzero, as for `LShrB32`.
     AndB32,
     /// The logical `src0 >> src1`, using the count's low five bits.

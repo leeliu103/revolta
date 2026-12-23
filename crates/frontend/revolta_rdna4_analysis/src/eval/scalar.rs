@@ -200,6 +200,23 @@ fn scalar_op32(
 ) -> Result<(u32, Option<bool>), EvalError> {
     let scc_if_nonzero = |value: u32| (value, Some(value != 0));
     Ok(match op {
+        ScalarOp32::AddI32 => {
+            let (sum, overflow) = (a as i32).overflowing_add(b as i32);
+            (sum as u32, Some(overflow))
+        }
+        ScalarOp32::SubI32 => {
+            let (difference, overflow) = (a as i32).overflowing_sub(b as i32);
+            (difference as u32, Some(overflow))
+        }
+        ScalarOp32::MulI32 => (a.wrapping_mul(b), None),
+        ScalarOp32::MulHiI32 => {
+            let product = i64::from(a as i32) * i64::from(b as i32);
+            ((product >> 32) as u32, None)
+        }
+        ScalarOp32::MaxI32 => {
+            let (a, b) = (a as i32, b as i32);
+            (a.max(b) as u32, Some(a > b))
+        }
         ScalarOp32::AndB32 => scc_if_nonzero(a & b),
         ScalarOp32::LShrB32 => scc_if_nonzero(a >> (b & 31)),
         ScalarOp32::CSelectB32 => (if registers.read_scc()? { a } else { b }, None),
@@ -261,6 +278,32 @@ mod tests {
         // No instruction has written the SCC a select reads.
         let select = compute(ScalarOp32::CSelectB32, 1, 2);
         assert_eq!(select, Err(EvalError::UninitializedScc));
+    }
+
+    #[test]
+    fn computes_scalar_arithmetic_and_its_scc() {
+        let registers = WaveRegisters::default();
+        let compute = |op, a: i32, b: i32| {
+            let (value, scc) = scalar_op32(&registers, op, a as u32, b as u32).unwrap();
+            (value as i32, scc)
+        };
+        let (min, max) = (i32::MIN, i32::MAX);
+
+        // SCC is the signed overflow of a sum or a difference.
+        assert_eq!(compute(ScalarOp32::AddI32, max, 1), (min, Some(true)));
+        assert_eq!(compute(ScalarOp32::AddI32, -1, 1), (0, Some(false)));
+        assert_eq!(compute(ScalarOp32::SubI32, 0, min), (min, Some(true)));
+        assert_eq!(compute(ScalarOp32::SubI32, 3, 5), (-2, Some(false)));
+
+        // A product leaves SCC unchanged; the high word of -2^30 * -8 = 2^33 is 2.
+        assert_eq!(compute(ScalarOp32::MulI32, 0x10003, -2), (-0x20006, None));
+        assert_eq!(compute(ScalarOp32::MulHiI32, -(1 << 30), -8), (2, None));
+        assert_eq!(compute(ScalarOp32::MulHiI32, -1, 1), (-1, None));
+
+        // A maximum sets SCC only where its first source is the greater.
+        assert_eq!(compute(ScalarOp32::MaxI32, 3, -5), (3, Some(true)));
+        assert_eq!(compute(ScalarOp32::MaxI32, -5, 3), (3, Some(false)));
+        assert_eq!(compute(ScalarOp32::MaxI32, 3, 3), (3, Some(false)));
     }
 
     #[test]
