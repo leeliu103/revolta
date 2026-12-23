@@ -531,6 +531,8 @@ pub enum LoweredInstr {
     /// `s_delay_alu` tells the hardware of a dependency between ALU instructions; the hint
     /// changes no modeled state.
     DelayAlu,
+    /// `s_wait_alu` waits out a hazard, which execution does not model.
+    WaitAlu,
     EndPgm,
 }
 
@@ -569,6 +571,7 @@ impl LoweredInstr {
             Self::BarrierWait => "s_barrier_wait",
             Self::Clause => "s_clause",
             Self::DelayAlu => "s_delay_alu",
+            Self::WaitAlu => "s_wait_alu",
             Self::EndPgm => "s_endpgm",
         }
     }

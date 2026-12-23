@@ -335,6 +335,7 @@ fn lower_instruction(
         ("s_barrier_wait", [Operand::Imm(-1)]) => Ok(BarrierWait),
         ("s_barrier_signal" | "s_barrier_wait", [_]) => Err("expected the workgroup barrier, -1"),
         ("s_delay_alu", []) => Ok(DelayAlu),
+        ("s_wait_alu", []) => Ok(WaitAlu),
         ("s_endpgm", []) => Ok(EndPgm),
         (
             "s_load_b32"

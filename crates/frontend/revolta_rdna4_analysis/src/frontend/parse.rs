@@ -24,9 +24,9 @@ const INLINE_FLOATS: [f32; 8] = [0.5, -0.5, 1.0, -1.0, 2.0, -2.0, 4.0, -4.0];
 /// Parse one operation: an opcode and its comma-separated operands.
 fn operation(text: &str) -> Result<Instruction, String> {
     let (opcode, rest) = word(text);
-    // A delay hint and the scope of a cache invalidation change no modeled state, so these
-    // operands are not read.
-    let unread = matches!(opcode, "s_delay_alu" | "global_inv");
+    // A delay hint, the counters of an ALU wait and the scope of a cache invalidation change no
+    // modeled state, so these operands are not read.
+    let unread = matches!(opcode, "s_delay_alu" | "s_wait_alu" | "global_inv");
     let rest = if unread { "" } else { rest };
 
     if rest.contains(',') && rest.split(',').any(|piece| piece.trim().is_empty()) {

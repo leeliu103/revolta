@@ -142,7 +142,10 @@ impl Interpreter<'_> {
                 Ok(())
             }
             // The barrier takes effect at the wait directly behind its signal.
-            LoweredInstr::BarrierSignal | LoweredInstr::Clause | LoweredInstr::DelayAlu => Ok(()),
+            LoweredInstr::BarrierSignal
+            | LoweredInstr::Clause
+            | LoweredInstr::DelayAlu
+            | LoweredInstr::WaitAlu => Ok(()),
             _ => Err(EvalError::UnsupportedInstruction),
         }
     }
