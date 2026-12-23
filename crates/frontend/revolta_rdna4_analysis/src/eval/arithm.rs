@@ -21,9 +21,12 @@ enum OperandType {
 
 fn operand_type(op: BinOp) -> OperandType {
     match op {
-        BinOp::And32 | BinOp::Or32 | BinOp::Xor32 | BinOp::LShlRev32 | BinOp::LShrRev32 => {
-            OperandType::Word
-        }
+        BinOp::And32
+        | BinOp::Or32
+        | BinOp::Xor32
+        | BinOp::LShlRev32
+        | BinOp::LShrRev32
+        | BinOp::SubRevU32 => OperandType::Word,
         BinOp::AddF32 | BinOp::MulF32 | BinOp::MaxF32 => OperandType::F32,
     }
 }
@@ -58,6 +61,10 @@ pub(super) fn evaluate_bin_op(
         BinOp::Xor32 => arena.bit_xor(B32, a, b),
         BinOp::LShlRev32 => shl32(arena, b, a),
         BinOp::LShrRev32 => lshr32(arena, b, a),
+        BinOp::SubRevU32 => {
+            let difference = arena.sub(U32, b, a);
+            low_word(arena, difference)
+        }
         BinOp::AddF32 => arena.add(F32, a, b),
         BinOp::MulF32 => arena.mul(F32, a, b),
         BinOp::MaxF32 => arena.max(F32, a, b),
@@ -730,6 +737,16 @@ mod tests {
 
         assert_eq!(word_op(&mut arena, BinOp::Xor32, 64, 0x45), Some(5));
         assert_eq!(word_op(&mut arena, BinOp::Xor32, 64, 5), Some(0x45));
+    }
+
+    #[test]
+    fn subtracts_the_first_source_from_the_second_and_wraps() {
+        let mut arena = ExprArena::new();
+        let mut difference = |value, first| word_op(&mut arena, BinOp::SubRevU32, first, value);
+
+        assert_eq!(difference(40, 32), Some(8));
+        assert_eq!(difference(5, 32), Some(0xffff_ffe5));
+        assert_eq!(difference(0, 0xffff_ffff), Some(1));
     }
 
     #[test]

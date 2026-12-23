@@ -158,6 +158,7 @@ fn lower_instruction(instruction: &Instruction) -> Result<LoweredInstr, &'static
         ("v_xor_b32_e32", operands) => lower_bin_op(ir::BinOp::Xor32, operands),
         ("v_lshlrev_b32_e32", operands) => lower_bin_op(ir::BinOp::LShlRev32, operands),
         ("v_lshrrev_b32_e32", operands) => lower_bin_op(ir::BinOp::LShrRev32, operands),
+        ("v_subrev_nc_u32_e32", operands) => lower_bin_op(ir::BinOp::SubRevU32, operands),
         ("v_add_f32_e32", operands) => lower_bin_op(ir::BinOp::AddF32, operands),
         ("v_mul_f32_e32", operands) => lower_bin_op(ir::BinOp::MulF32, operands),
         ("v_max_num_f32_e32", operands) => lower_bin_op(ir::BinOp::MaxF32, operands),
