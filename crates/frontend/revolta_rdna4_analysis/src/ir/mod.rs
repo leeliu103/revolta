@@ -177,6 +177,8 @@ pub enum BinOp {
     /// The low word of `src1 - src0`.
     SubRevU32,
     AddF32,
+    /// `src0 - src1`.
+    SubF32,
     MulF32,
     MaxF32,
 }

@@ -30,7 +30,7 @@ fn operand_type(op: BinOp) -> OperandType {
         | BinOp::LShlRev32
         | BinOp::LShrRev32
         | BinOp::SubRevU32 => OperandType::Word,
-        BinOp::AddF32 | BinOp::MulF32 | BinOp::MaxF32 => OperandType::F32,
+        BinOp::AddF32 | BinOp::SubF32 | BinOp::MulF32 | BinOp::MaxF32 => OperandType::F32,
     }
 }
 
@@ -69,6 +69,7 @@ pub(super) fn evaluate_bin_op(
             low_word(arena, difference)
         }
         BinOp::AddF32 => arena.add(F32, a, b),
+        BinOp::SubF32 => arena.sub(F32, a, b),
         BinOp::MulF32 => arena.mul(F32, a, b),
         BinOp::MaxF32 => arena.max(F32, a, b),
     })
@@ -686,6 +687,19 @@ mod tests {
             reg: Vgpr(2),
         };
         assert_eq!(sum(&mut arena, x, nan), Err(invalid));
+    }
+
+    #[test]
+    fn subtracts_the_second_float_from_the_first() {
+        let mut arena = ExprArena::new();
+        let name = arena.intern_string("a");
+        let [x, y] = [0, 1].map(|index| arena.input_element(name, index));
+        let two = arena.int(0x4000_0000);
+
+        let difference = float_op(&mut arena, BinOp::SubF32, x, y).unwrap();
+        assert_eq!(difference, "(a[0] - a[1])");
+        let from_two = float_op(&mut arena, BinOp::SubF32, two, x).unwrap();
+        assert_eq!(from_two, "(2 - a[0])");
     }
 
     /// `op` of a constant first source and `value` in one lane.
