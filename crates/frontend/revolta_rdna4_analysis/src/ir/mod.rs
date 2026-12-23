@@ -309,12 +309,30 @@ pub enum UnaryOp {
     RcpF32,
 }
 
-/// A VOP3 operation of three sources, which reads them as words. Shift counts use their low
-/// five bits.
+/// A VOP3 operation of three sources, which reads them as words. Shift counts and the field
+/// offset and width use their low five bits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TernaryOp {
     /// `(src0 + src1) << src2`.
     AddLShl32,
+    /// Bit-field extract: `(src0 >> src1) & ((1 << src2) - 1)`.
+    Bfe32,
+    /// `(src0 << src1) | src2`.
+    LShlOr32,
+    /// `src0 | src1 | src2`.
+    Or3_32,
+    /// The low word of `(src0 << src1) + src2`.
+    LShlAdd32,
+    /// The low word of `src0 + src1 + src2`.
+    Add3_32,
+    /// `(src0 & src1) | src2`.
+    AndOr32,
+    /// The low word of `(src0 ^ src1) + src2`.
+    Xad32,
+    /// Bit-field insert: `(src0 & src1) | (!src0 & src2)`.
+    Bfi32,
+    /// `Bfe32`'s field, sign-extended from its top bit.
+    BfeI32,
     /// The low word of `MulU32U24`'s product plus `src2`.
     MadU32U24,
     /// The low word of `MulI32I24`'s product plus `src2`.

@@ -433,6 +433,50 @@ pub(super) fn evaluate_ternary_op(
             let sum = low_word(arena, sum);
             shl32(arena, sum, c)
         }
+        TernaryOp::Bfe32 => {
+            let shifted = lshr32(arena, a, b);
+            let width = low_five_bits(arena, c);
+            let one = arena.int(1);
+            let bit = arena.shl(B32, one, width);
+            let mask = arena.sub(U32, bit, one);
+            arena.bit_and(B32, shifted, mask)
+        }
+        TernaryOp::LShlOr32 => {
+            let shifted = shl32(arena, a, b);
+            arena.bit_or(B32, shifted, c)
+        }
+        TernaryOp::Or3_32 => {
+            let ab = arena.bit_or(B32, a, b);
+            arena.bit_or(B32, ab, c)
+        }
+        TernaryOp::LShlAdd32 => {
+            let shifted = shl32(arena, a, b);
+            let sum = arena.add(U32, shifted, c);
+            low_word(arena, sum)
+        }
+        TernaryOp::Add3_32 => {
+            let ab = arena.add(U32, a, b);
+            let sum = arena.add(U32, ab, c);
+            low_word(arena, sum)
+        }
+        TernaryOp::AndOr32 => {
+            let masked = arena.bit_and(B32, a, b);
+            arena.bit_or(B32, masked, c)
+        }
+        TernaryOp::Xad32 => {
+            let xor = arena.bit_xor(B32, a, b);
+            let sum = arena.add(U32, xor, c);
+            low_word(arena, sum)
+        }
+        TernaryOp::Bfi32 => {
+            let inserted = arena.bit_and(B32, a, b);
+            let not_a = not32(arena, a);
+            let kept = arena.bit_and(B32, not_a, c);
+            arena.bit_or(B32, inserted, kept)
+        }
+        TernaryOp::BfeI32 => {
+            fold_concrete_words(arena, lane, [a, b, c], |[a, b, c]| bfe_i32(a, b, c))?
+        }
         TernaryOp::MadU32U24 => fold_concrete_words(arena, lane, [a, b, c], |[a, b, c]| {
             (mul_u24(a, b) as u32).wrapping_add(c)
         })?,
@@ -473,6 +517,25 @@ fn mul_u24(a: u32, b: u32) -> u64 {
 fn mul_i24(a: u32, b: u32) -> i64 {
     let sext24 = |word: u32| ((word << 8) as i32) >> 8;
     i64::from(sext24(a)) * i64::from(sext24(b))
+}
+
+/// The `width`-bit field of `value` at bit `offset`, sign-extended, as LLVM 21.1.8's
+/// `constantFoldBFE` computes it: a field past bit 31 is the arithmetic shift.
+fn bfe_i32(value: u32, offset: u32, width: u32) -> u32 {
+    let (offset, width) = (offset & 31, width & 31);
+    if width == 0 {
+        0
+    } else if offset + width < 32 {
+        (((value << (32 - offset - width)) as i32) >> (32 - width)) as u32
+    } else {
+        ((value as i32) >> offset) as u32
+    }
+}
+
+/// The word's 32 bits inverted.
+fn not32(arena: &mut ExprArena, value: ExprId) -> ExprId {
+    let mask = arena.int(i64::from(u32::MAX));
+    arena.bit_xor(B32, value, mask)
 }
 
 /// A concrete real truncated toward zero and clamped to the u32 range; `None` when symbolic.
@@ -1005,6 +1068,60 @@ mod tests {
         assert_eq!(add_lshl(3, 4, 2), Some(28));
         assert_eq!(add_lshl(3, 4, 34), Some(28));
         assert_eq!(add_lshl(0xffff_ffff, 5, 2), Some(16));
+    }
+
+    #[test]
+    fn shifts_left_then_adds_or_ors() {
+        let mut arena = ExprArena::new();
+        let mut of = |op, srcs| ternary_op(&mut arena, op, srcs);
+
+        assert_eq!(of(TernaryOp::LShlAdd32, [3, 2, 5]), Some(17));
+        assert_eq!(of(TernaryOp::LShlAdd32, [3, 34, 5]), Some(17));
+        let wrapped = of(TernaryOp::LShlAdd32, [0xffff_ffff, 4, 0x20]);
+        assert_eq!(wrapped, Some(0x10));
+
+        assert_eq!(of(TernaryOp::LShlOr32, [3, 4, 5]), Some(0x35));
+        assert_eq!(of(TernaryOp::LShlOr32, [0x8000_0001, 33, 4]), Some(6));
+    }
+
+    #[test]
+    fn combines_three_words() {
+        let mut arena = ExprArena::new();
+        let mut of = |op, srcs| ternary_op(&mut arena, op, srcs);
+
+        assert_eq!(of(TernaryOp::Or3_32, [1, 2, 0x50]), Some(0x53));
+        assert_eq!(of(TernaryOp::AndOr32, [0xff, 0x0f, 0x100]), Some(0x10f));
+        assert_eq!(of(TernaryOp::Add3_32, [0xffff_ffff, 2, 3]), Some(4));
+        assert_eq!(of(TernaryOp::Xad32, [0xff, 0x0f, 0xffff_ff10]), Some(0));
+
+        // Each bit comes from the second source where the mask is set, else from the third.
+        let inserted = of(TernaryOp::Bfi32, [0x00ff_ff00, 0x1234_5678, 0xabcd_ef01]);
+        assert_eq!(inserted, Some(0xab34_5601));
+    }
+
+    #[test]
+    fn extracts_a_bit_field_unsigned_or_signed() {
+        let mut arena = ExprArena::new();
+        let mut of = |op, srcs| ternary_op(&mut arena, op, srcs);
+
+        // The offset and the width use their low five bits, so a width of 32 is 0.
+        assert_eq!(of(TernaryOp::Bfe32, [0x1234_5678, 4, 8]), Some(0x67));
+        assert_eq!(of(TernaryOp::Bfe32, [0x1234_5678, 36, 8]), Some(0x67));
+        assert_eq!(of(TernaryOp::Bfe32, [0x1234_5678, 4, 32]), Some(0));
+        assert_eq!(of(TernaryOp::Bfe32, [0xffff_ffff, 28, 8]), Some(0xf));
+
+        // The field's top bit is its sign; a field past bit 31 is filled with the word's sign.
+        assert_eq!(
+            of(TernaryOp::BfeI32, [0x1234_5f78, 8, 4]),
+            Some(0xffff_ffff)
+        );
+        assert_eq!(of(TernaryOp::BfeI32, [0x1234_5778, 8, 4]), Some(7));
+        assert_eq!(of(TernaryOp::BfeI32, [0x1234_5f78, 8, 32]), Some(0));
+        assert_eq!(
+            of(TernaryOp::BfeI32, [0x8000_0000, 28, 8]),
+            Some(0xffff_fff8)
+        );
+        assert_eq!(of(TernaryOp::BfeI32, [0x7000_0000, 28, 8]), Some(7));
     }
 
     #[test]
