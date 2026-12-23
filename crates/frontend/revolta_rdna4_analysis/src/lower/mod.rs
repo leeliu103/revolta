@@ -284,6 +284,10 @@ fn lower_instruction(
             src: GlobalStoreSrc::B64(vgprs(src).ok_or("expected a VGPR source pair")?),
             address: global_address(vaddr, saddr, offset)?,
         }),
+        ("global_store_b128", [vaddr, src, saddr, offset @ ..]) => Ok(GlobalStore {
+            src: GlobalStoreSrc::B128(vgprs(src).ok_or("expected a four-VGPR source")?),
+            address: global_address(vaddr, saddr, offset)?,
+        }),
         ("buffer_load_b32", [dst, vaddr, rsrc, soffset, modifiers @ ..]) => Ok(BufferLoad {
             dst: vgpr(dst).ok_or("expected one destination VGPR")?,
             address: buffer_address(vaddr, rsrc, soffset, modifiers)?,
@@ -347,6 +351,7 @@ fn lower_instruction(
             | "global_load_b128"
             | "global_store_b32"
             | "global_store_b64"
+            | "global_store_b128"
             | "buffer_load_b32"
             | "v_readfirstlane_b32"
             | "v_fma_f32"
@@ -1569,6 +1574,13 @@ mod tests {
         assert_eq!(
             instruction_error(&with("global_store_b32 v0, v1", "global_store_b64 v0, v1")),
             (5, "global_store_b64".into(), "expected a VGPR source pair")
+        );
+        assert_eq!(
+            instruction_error(&with(
+                "global_store_b32 v0, v1",
+                "global_store_b128 v0, v[1:3]"
+            )),
+            (5, "global_store_b128".into(), "expected a four-VGPR source")
         );
     }
 }
