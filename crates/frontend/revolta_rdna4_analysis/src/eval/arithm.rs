@@ -29,7 +29,14 @@ fn operand_type(op: BinOp) -> OperandType {
         | BinOp::Xor32
         | BinOp::LShlRev32
         | BinOp::LShrRev32
-        | BinOp::SubRevU32 => OperandType::Word,
+        | BinOp::AddU32
+        | BinOp::SubU32
+        | BinOp::SubRevU32
+        | BinOp::AShrRevI32
+        | BinOp::MinI32
+        | BinOp::MaxI32
+        | BinOp::MinU32
+        | BinOp::MaxU32 => OperandType::Word,
         BinOp::AddF32 | BinOp::SubF32 | BinOp::MulF32 | BinOp::MaxF32 => OperandType::F32,
     }
 }
@@ -64,10 +71,29 @@ pub(super) fn evaluate_bin_op(
         BinOp::Xor32 => arena.bit_xor(B32, a, b),
         BinOp::LShlRev32 => shl32(arena, b, a),
         BinOp::LShrRev32 => lshr32(arena, b, a),
+        BinOp::AddU32 => {
+            let sum = arena.add(U32, a, b);
+            low_word(arena, sum)
+        }
+        BinOp::SubU32 => {
+            let difference = arena.sub(U32, a, b);
+            low_word(arena, difference)
+        }
         BinOp::SubRevU32 => {
             let difference = arena.sub(U32, b, a);
             low_word(arena, difference)
         }
+        BinOp::AShrRevI32 => fold_concrete_words(arena, lane, [a, b], |[a, b]| {
+            ((b as i32) >> (a & 31)) as u32
+        })?,
+        BinOp::MinI32 => fold_concrete_words(arena, lane, [a, b], |[a, b]| {
+            (a as i32).min(b as i32) as u32
+        })?,
+        BinOp::MaxI32 => fold_concrete_words(arena, lane, [a, b], |[a, b]| {
+            (a as i32).max(b as i32) as u32
+        })?,
+        BinOp::MinU32 => arena.min(U32, a, b),
+        BinOp::MaxU32 => arena.max(U32, a, b),
         BinOp::AddF32 => arena.add(F32, a, b),
         BinOp::SubF32 => arena.sub(F32, a, b),
         BinOp::MulF32 => arena.mul(F32, a, b),
@@ -405,6 +431,17 @@ fn concrete_words<const N: usize>(
         *word = concrete_word(arena, value).ok_or(EvalError::SymbolicWord { lane })?;
     }
     Ok(words)
+}
+
+/// Evaluate `op` on concrete words and store the result in the expression arena.
+fn fold_concrete_words<const N: usize>(
+    arena: &mut ExprArena,
+    lane: usize,
+    values: [ExprId; N],
+    op: impl FnOnce([u32; N]) -> u32,
+) -> Result<ExprId, EvalError> {
+    let words = concrete_words(arena, lane, values)?;
+    Ok(arena.int(i64::from(op(words))))
 }
 
 /// A concrete real truncated toward zero and clamped to the u32 range; `None` when symbolic.
@@ -958,6 +995,41 @@ mod tests {
         assert_eq!(difference(40, 32), Some(8));
         assert_eq!(difference(5, 32), Some(0xffff_ffe5));
         assert_eq!(difference(0, 0xffff_ffff), Some(1));
+    }
+
+    #[test]
+    fn adds_and_subtracts_words_and_wraps() {
+        let mut arena = ExprArena::new();
+
+        assert_eq!(word_op(&mut arena, BinOp::AddU32, 32, 8), Some(40));
+        let wrapped = word_op(&mut arena, BinOp::AddU32, 0x12_3456, 0xffff_ffff);
+        assert_eq!(wrapped, Some(0x12_3455));
+
+        assert_eq!(word_op(&mut arena, BinOp::SubU32, 40, 8), Some(32));
+        assert_eq!(word_op(&mut arena, BinOp::SubU32, 5, 7), Some(0xffff_fffe));
+    }
+
+    #[test]
+    fn shifts_right_arithmetically_by_the_low_five_bits() {
+        let mut arena = ExprArena::new();
+        let mut shifted = |value, count| word_op(&mut arena, BinOp::AShrRevI32, count, value);
+
+        assert_eq!(shifted(0x8000_0010, 2), Some(0xe000_0004));
+        assert_eq!(shifted(0x8000_0010, 34), Some(0xe000_0004));
+        assert_eq!(shifted(0x8000_0010, 32), Some(0x8000_0010));
+        assert_eq!(shifted(0x4000_0010, 4), Some(0x0400_0001));
+    }
+
+    #[test]
+    fn takes_the_minimum_and_maximum_of_words_as_signed_or_unsigned() {
+        let mut arena = ExprArena::new();
+        let mut of = |op| word_op(&mut arena, op, 0xffff_fffb, 7);
+
+        // 0xfffffffb is -5 as a signed word.
+        assert_eq!(of(BinOp::MinI32), Some(0xffff_fffb));
+        assert_eq!(of(BinOp::MaxI32), Some(7));
+        assert_eq!(of(BinOp::MinU32), Some(7));
+        assert_eq!(of(BinOp::MaxU32), Some(0xffff_fffb));
     }
 
     #[test]

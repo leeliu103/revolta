@@ -265,8 +265,18 @@ pub enum BinOp {
     LShlRev32,
     /// The logical `src1 >> src0`.
     LShrRev32,
+    /// The low word of `src0 + src1`.
+    AddU32,
+    /// The low word of `src0 - src1`.
+    SubU32,
     /// The low word of `src1 - src0`.
     SubRevU32,
+    /// The arithmetic `src1 >> src0`.
+    AShrRevI32,
+    MinI32,
+    MaxI32,
+    MinU32,
+    MaxU32,
     AddF32,
     /// `src0 - src1`.
     SubF32,
