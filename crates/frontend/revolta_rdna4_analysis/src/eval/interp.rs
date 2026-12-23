@@ -264,8 +264,14 @@ impl<'a> Interpreter<'a> {
                 let result = evaluate_ldexp_f32(&mut self.arena, registers, lane, *src0, *src1)?;
                 registers.write_vgpr(lane, *dst, result)
             }
-            LoweredInstr::CndMask32E64 { dst, src0, src1 } => {
-                let result = evaluate_cndmask_e64(&mut self.arena, registers, lane, *src0, *src1)?;
+            LoweredInstr::CndMask32E64 {
+                dst,
+                src0,
+                src1,
+                mask,
+            } => {
+                let result =
+                    evaluate_cndmask_e64(&mut self.arena, registers, lane, *src0, *src1, *mask)?;
                 registers.write_vgpr(lane, *dst, result)
             }
             LoweredInstr::FmaF32 {

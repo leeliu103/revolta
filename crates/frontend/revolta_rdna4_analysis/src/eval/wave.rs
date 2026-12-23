@@ -7,7 +7,7 @@ use revolta_expr::arithmetic::encoding::{self, FloatFormat};
 use revolta_expr::symbolic_full::{ExprArena, ExprId, Type, Width};
 use revolta_graph::AsyncOpId;
 
-use crate::ir::{GlobalAddress, InstrId, Sgpr, Vgpr, Vop3Src};
+use crate::ir::{GlobalAddress, InstrId, LaneMask, Sgpr, Vgpr, Vop3Src};
 
 use super::EvalError;
 use super::global::GlobalMemory;
@@ -268,6 +268,22 @@ impl WaveRegisters {
         self.vector[lane]
             .vcc
             .ok_or(EvalError::UninitializedVcc { lane })
+    }
+
+    /// Read a lane's predicate from VCC or an SGPR, whose word holds bit `i` for lane `i`.
+    pub fn read_lane_condition(
+        &self,
+        arena: &mut ExprArena,
+        lane: usize,
+        mask: LaneMask,
+    ) -> Result<ExprId, EvalError> {
+        match mask {
+            LaneMask::Vcc => self.read_vcc(lane),
+            LaneMask::Sgpr(reg) => {
+                let word = self.read_sgpr_word(arena, reg)?;
+                Ok(arena.bool_val((word >> lane) & 1 == 1))
+            }
+        }
     }
 
     pub fn write_vcc(&mut self, lane: usize, condition: ExprId) {

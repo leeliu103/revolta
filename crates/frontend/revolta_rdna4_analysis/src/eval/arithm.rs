@@ -3,7 +3,7 @@
 use revolta_expr::arithmetic::{exponent, select};
 use revolta_expr::symbolic_full::{self, ExprArena, ExprId, Type, Width};
 
-use crate::ir::{BinOp, CmpOp, DualHalf, TernaryOp, UnaryOp, Vgpr, Vop3Src};
+use crate::ir::{BinOp, CmpOp, DualHalf, LaneMask, TernaryOp, UnaryOp, Vgpr, Vop3Src};
 
 use super::EvalError;
 use super::wave::{WaveRegisters, concrete_word};
@@ -133,7 +133,7 @@ pub(super) fn evaluate_ldexp_f32(
     Ok(arena.select(F32, condition, then, otherwise))
 }
 
-/// `VCC ? src1 : src0` in `lane`. A word selected against a real is the f32 its bits encode,
+/// `mask ? src1 : src0` in `lane`. A word selected against a real is the f32 its bits encode,
 /// read as `WaveRegisters::read_f32` reads it; two words are selected by `select_words`.
 pub(super) fn evaluate_cndmask_e64(
     arena: &mut ExprArena,
@@ -141,8 +141,9 @@ pub(super) fn evaluate_cndmask_e64(
     lane: usize,
     src0: Vop3Src,
     src1: Vop3Src,
+    mask: LaneMask,
 ) -> Result<ExprId, EvalError> {
-    let condition = registers.read_vcc(lane)?;
+    let condition = registers.read_lane_condition(arena, lane, mask)?;
     let a = registers.read_src(arena, lane, src0)?;
     let b = registers.read_src(arena, lane, src1)?;
     if let Some(word) = select::equal_arms(arena, condition, b, a) {
@@ -291,6 +292,7 @@ fn lshr32(arena: &mut ExprArena, value: ExprId, shift: ExprId) -> ExprId {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ir::Sgpr;
 
     /// `value << count` in one lane, with the count as a constant.
     fn shift(arena: &mut ExprArena, value: ExprId, count: u32) -> Result<ExprId, EvalError> {
@@ -374,7 +376,7 @@ mod tests {
         let [x, y] = [1, 2].map(|reg| Vop3Src::Vgpr(Vgpr(reg)));
 
         let mut selected = |src0, src1| {
-            let value = evaluate_cndmask_e64(&mut arena, &registers, 3, src0, src1);
+            let value = evaluate_cndmask_e64(&mut arena, &registers, 3, src0, src1, LaneMask::Vcc);
             arena.display_expr(value.unwrap())
         };
         // Two words keep their bits; a word beside a real is the f32 it encodes.
@@ -385,15 +387,44 @@ mod tests {
         assert_eq!(selected(x, y), "((-126 > a[0]) ? a[1] : a[0])");
 
         // A float operation reads the selected words as the floats they encode.
-        let word = evaluate_cndmask_e64(&mut arena, &registers, 3, zero, sixty_four).unwrap();
+        let word = evaluate_cndmask_e64(&mut arena, &registers, 3, zero, sixty_four, LaneMask::Vcc)
+            .unwrap();
         registers.write_vgpr(3, Vgpr(4), word).unwrap();
         let shifted = Vop3Src::Vgpr(Vgpr(4));
         let sum = evaluate_bin_op(&mut arena, &registers, 3, BinOp::AddF32, x, shifted).unwrap();
         assert_eq!(arena.display_expr(sum), "(a[0] + ((-126 > a[0]) ? 64 : 0))");
 
         // Lane 4's VCC bit was never written.
-        let unwritten = evaluate_cndmask_e64(&mut arena, &registers, 4, zero, sixty_four);
+        let unwritten =
+            evaluate_cndmask_e64(&mut arena, &registers, 4, zero, sixty_four, LaneMask::Vcc);
         assert_eq!(unwritten, Err(EvalError::UninitializedVcc { lane: 4 }));
+    }
+
+    #[test]
+    fn selects_by_the_lanes_bit_of_a_mask_word_in_an_sgpr() {
+        let mut arena = ExprArena::new();
+        let name = arena.intern_string("a");
+        let x = arena.input_element(name, 0);
+        let mut registers = WaveRegisters::default();
+        registers.write_vgpr(3, Vgpr(1), x).unwrap();
+        let [set, clear] = [0b1000, 0b0111].map(|word| arena.int(word));
+        registers.write_sgpr(Sgpr(2), set).unwrap();
+        registers.write_sgpr(Sgpr(3), clear).unwrap();
+        registers.write_sgpr(Sgpr(4), x).unwrap();
+
+        let mut selected = |mask| {
+            let (first, second) = (Vop3Src::Vgpr(Vgpr(1)), Vop3Src::Inline(0x4000_0000));
+            let mask = LaneMask::Sgpr(Sgpr(mask));
+            let value = evaluate_cndmask_e64(&mut arena, &registers, 3, first, second, mask);
+            value.map(|value| arena.display_expr(value))
+        };
+        // Lane 3 reads bit 3 of the word.
+        assert_eq!(selected(2).unwrap(), "(true ? 2 : a[0])");
+        assert_eq!(selected(3).unwrap(), "(false ? 2 : a[0])");
+
+        // A mask must hold known bits.
+        assert_eq!(selected(4), Err(EvalError::SymbolicSgpr(Sgpr(4))));
+        assert_eq!(selected(5), Err(EvalError::UninitializedSgpr(Sgpr(5))));
     }
 
     #[test]
@@ -436,13 +467,15 @@ mod tests {
         let condition = evaluate_cmp(&mut arena, &registers, 3, CmpOp::GtF32, below, Vgpr(1));
         registers.write_vcc(3, condition.unwrap());
         let [zero, raise, lower] = [0, 0x4280_0000, 0xffff_ffc0].map(Vop3Src::Inline);
-        let shift = evaluate_cndmask_e64(&mut arena, &registers, 3, zero, raise).unwrap();
+        let shift =
+            evaluate_cndmask_e64(&mut arena, &registers, 3, zero, raise, LaneMask::Vcc).unwrap();
         registers.write_vgpr(3, Vgpr(2), shift).unwrap();
         let sum = evaluate_bin_op(&mut arena, &registers, 3, BinOp::AddF32, reg(1), reg(2));
         registers.write_vgpr(3, Vgpr(3), sum.unwrap()).unwrap();
         let power = evaluate_unary_op(&mut arena, &registers, 3, UnaryOp::Exp2F32, reg(3));
         registers.write_vgpr(3, Vgpr(4), power.unwrap()).unwrap();
-        let exponent = evaluate_cndmask_e64(&mut arena, &registers, 3, zero, lower).unwrap();
+        let exponent =
+            evaluate_cndmask_e64(&mut arena, &registers, 3, zero, lower, LaneMask::Vcc).unwrap();
         registers.write_vgpr(3, Vgpr(5), exponent).unwrap();
 
         let guarded = evaluate_ldexp_f32(&mut arena, &registers, 3, reg(4), reg(5)).unwrap();

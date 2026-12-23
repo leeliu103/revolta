@@ -6,7 +6,7 @@ use id_collections::IdVec;
 
 use crate::frontend::ast::{Instruction, Kernel, Operand, RegFile};
 use crate::ir::{
-    self, DsLoadDst, DsStoreData, DualHalf, GlobalAddress, GlobalLoadDst, GlobalStoreSrc,
+    self, DsLoadDst, DsStoreData, DualHalf, GlobalAddress, GlobalLoadDst, GlobalStoreSrc, LaneMask,
     LoweredInstr, LoweredKernel, ScalarLoadDst, ScalarSrc, Sgpr, Vgpr, Vop3Src,
 };
 
@@ -168,16 +168,14 @@ fn lower_instruction(instruction: &Instruction) -> Result<LoweredInstr, &'static
                 .ok_or("expected a VGPR, an SGPR or a constant second source")?,
         }),
         ("v_cmp_gt_f32_e32", operands) => lower_cmp(ir::CmpOp::GtF32, operands),
-        ("v_cndmask_b32_e64", [dst, src0, src1, vcc]) => {
-            expect_vcc(vcc)?;
-            Ok(CndMask32E64 {
-                dst: vgpr(dst).ok_or("expected one destination VGPR")?,
-                src0: bin_op_source(src0)
-                    .ok_or("expected a VGPR, an SGPR or a constant first source")?,
-                src1: bin_op_source(src1)
-                    .ok_or("expected a VGPR, an SGPR or a constant second source")?,
-            })
-        }
+        ("v_cndmask_b32_e64", [dst, src0, src1, mask]) => Ok(CndMask32E64 {
+            dst: vgpr(dst).ok_or("expected one destination VGPR")?,
+            src0: bin_op_source(src0)
+                .ok_or("expected a VGPR, an SGPR or a constant first source")?,
+            src1: bin_op_source(src1)
+                .ok_or("expected a VGPR, an SGPR or a constant second source")?,
+            mask: lane_mask(mask).ok_or("expected vcc_lo or an SGPR as the mask")?,
+        }),
         ("v_mov_b32_e32", operands) => lower_unary_op(ir::UnaryOp::Mov32, operands),
         ("v_exp_f32_e32", operands) => lower_unary_op(ir::UnaryOp::Exp2F32, operands),
         ("v_add_lshl_u32", operands) => lower_ternary_op(ir::TernaryOp::AddLShl32, operands),
@@ -391,11 +389,18 @@ fn lower_cmp(op: ir::CmpOp, operands: &[Operand]) -> Result<LoweredInstr, &'stat
 }
 
 /// An e32 comparison writes VCC implicitly; Clang still prints it, as `vcc_lo` for a wave of
-/// 32 lanes. A select names it as its mask.
+/// 32 lanes.
 fn expect_vcc(operand: &Operand) -> Result<(), &'static str> {
     match operand {
         Operand::VccLo => Ok(()),
         _ => Err("expected vcc_lo"),
+    }
+}
+
+fn lane_mask(operand: &Operand) -> Option<LaneMask> {
+    match operand {
+        Operand::VccLo => Some(LaneMask::Vcc),
+        _ => sgpr(operand).map(LaneMask::Sgpr),
     }
 }
 
@@ -823,19 +828,26 @@ mod tests {
     }
 
     #[test]
-    fn lowers_a_select_on_vcc() {
+    fn lowers_a_select_on_vcc_or_an_sgpr() {
         let with = |line: &str| COPY.replace("v_lshlrev_b32_e32 v0, 2, v0", line);
 
         let kernel = lower(&with("v_cndmask_b32_e64 v2, 0, 0x42800000, vcc_lo")).unwrap();
-        let select = CndMask32E64 {
+        let select = |mask| CndMask32E64 {
             dst: Vgpr(2),
             src0: Vop3Src::Inline(0),
             src1: Vop3Src::Inline(0x4280_0000),
+            mask,
         };
-        assert_eq!(kernel.instructions.as_slice()[1], select);
+        assert_eq!(kernel.instructions.as_slice()[1], select(LaneMask::Vcc));
 
-        let on_sgpr = instruction_error(&with("v_cndmask_b32_e64 v2, v0, v1, s2"));
-        assert_eq!(on_sgpr, (1, "v_cndmask_b32_e64".into(), "expected vcc_lo"));
+        // A wave of 32 lanes keeps a mask in one SGPR, not in a pair.
+        let kernel = lower(&with("v_cndmask_b32_e64 v2, 0, 0x42800000, s2")).unwrap();
+        let in_sgpr = select(LaneMask::Sgpr(Sgpr(2)));
+        assert_eq!(kernel.instructions.as_slice()[1], in_sgpr);
+
+        let in_pair = instruction_error(&with("v_cndmask_b32_e64 v2, v0, v1, s[2:3]"));
+        let reason = "expected vcc_lo or an SGPR as the mask";
+        assert_eq!(in_pair, (1, "v_cndmask_b32_e64".into(), reason));
     }
 
     #[test]

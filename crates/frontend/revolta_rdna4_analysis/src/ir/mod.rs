@@ -55,6 +55,13 @@ pub enum ScalarOp32 {
     LShrB32,
 }
 
+/// A lane mask that selects one bit per lane of a 32-lane wave: VCC's low half or an SGPR.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LaneMask {
+    Vcc,
+    Sgpr(Sgpr),
+}
+
 /// A VOPC comparison of two sources, read as f32s.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CmpOp {
@@ -246,11 +253,12 @@ pub enum LoweredInstr {
         src0: Vop3Src,
         src1: Vop3Src,
     },
-    /// `dst = VCC ? src1 : src0` in each lane.
+    /// `dst = mask ? src1 : src0` in each lane.
     CndMask32E64 {
         dst: Vgpr,
         src0: Vop3Src,
         src1: Vop3Src,
+        mask: LaneMask,
     },
     /// `dst = src0 * src1 + src2`.
     FmaF32 {
