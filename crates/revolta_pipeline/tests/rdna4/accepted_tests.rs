@@ -468,3 +468,18 @@ fn the_bf16_buffer_kernel_writes_its_expected_outputs() {
         ],
     );
 }
+
+// Test that each f32 comparison keeps its symbolic predicate per lane in an SGPR mask,
+// so a select on that mask reads as `(a op b) ? b : a`.
+#[test]
+fn the_compare_ops_kernel_writes_its_expected_outputs() {
+    common::rdna4::check_run(
+        "success/compare_ops",
+        &[
+            array("a", 0x10000, ArrayKind::Input),
+            array("b", 0x20000, ArrayKind::Input),
+            array_of("out", 0x30000, 64 * 12, ArrayKind::Output(F32)),
+            array_of("out_e32", 0x40000, 64 * 12, ArrayKind::Output(F32)),
+        ],
+    );
+}
