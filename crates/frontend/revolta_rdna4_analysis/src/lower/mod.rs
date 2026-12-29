@@ -295,6 +295,7 @@ fn lower_instruction(
         ("v_cmp_nle_f32_e32", operands) => lower_cmp(ir::CmpOp::GtF32, operands),
         ("v_cmp_neq_f32_e32", operands) => lower_cmp(ir::CmpOp::LgF32, operands),
         ("v_cmp_nlt_f32_e32", operands) => lower_cmp(ir::CmpOp::GeF32, operands),
+        (mnemonic, operands) if cmp64_opcode(mnemonic).is_some() => lower_cmp64(mnemonic, operands),
         ("v_cmp_lt_f32_e64", operands) => lower_cmp_e64(ir::CmpOp::LtF32, operands),
         ("v_cmp_eq_f32_e64", operands) => lower_cmp_e64(ir::CmpOp::EqF32, operands),
         ("v_cmp_le_f32_e64", operands) => lower_cmp_e64(ir::CmpOp::LeF32, operands),
@@ -819,6 +820,65 @@ fn lower_cmp(op: ir::CmpOp, operands: &[Operand]) -> Result<LoweredInstr, &'stat
     })
 }
 
+#[derive(Debug, Clone, Copy)]
+enum Encoding {
+    E32,
+    E64,
+}
+
+/// `v_cmp_{lt,eq,le,gt,ne,ge}_{i64,u64}_{e32,e64}`.
+fn cmp64_opcode(mnemonic: &str) -> Option<(ir::CmpPredicate, ir::Signedness, Encoding)> {
+    let mut parts = mnemonic.strip_prefix("v_cmp_")?.split('_');
+    let op = match parts.next()? {
+        "lt" => ir::CmpPredicate::Lt,
+        "eq" => ir::CmpPredicate::Eq,
+        "le" => ir::CmpPredicate::Le,
+        "gt" => ir::CmpPredicate::Gt,
+        "ne" => ir::CmpPredicate::Ne,
+        "ge" => ir::CmpPredicate::Ge,
+        _ => return None,
+    };
+    let signedness = match parts.next()? {
+        "i64" => ir::Signedness::Signed,
+        "u64" => ir::Signedness::Unsigned,
+        _ => return None,
+    };
+    let encoding = match parts.next()? {
+        "e32" => Encoding::E32,
+        "e64" => Encoding::E64,
+        _ => return None,
+    };
+    parts.next().is_none().then_some((op, signedness, encoding))
+}
+
+fn lower_cmp64(mnemonic: &str, operands: &[Operand]) -> Result<LoweredInstr, &'static str> {
+    let (op, signedness, encoding) = cmp64_opcode(mnemonic).ok_or("unsupported instruction")?;
+    let [dst, src0, src1] = operands else {
+        return Err("unsupported operand count");
+    };
+    let (dst, src0, src1) = match encoding {
+        // An e32 comparison writes VCC, and its second source must be a VGPR pair.
+        Encoding::E32 => {
+            expect_vcc(dst)?;
+            let src1 = vgprs::<2>(src1).ok_or("expected a VGPR second source pair")?;
+            (LaneMask::Vcc, source_words(src0)?, src1.map(Vop3Src::Vgpr))
+        }
+        // An e64 comparison writes VCC or an SGPR, and either source may be a constant.
+        Encoding::E64 => (
+            lane_mask(dst).ok_or("expected vcc_lo or an SGPR destination")?,
+            source_words(src0)?,
+            source_words(src1)?,
+        ),
+    };
+    Ok(LoweredInstr::Cmp64 {
+        op,
+        signedness,
+        dst,
+        src0,
+        src1,
+    })
+}
+
 fn lower_cmp_e64(op: ir::CmpOp, operands: &[Operand]) -> Result<LoweredInstr, &'static str> {
     let [dst, src0, src1] = operands else {
         return Err("unsupported operand count");
@@ -1047,6 +1107,26 @@ fn bin_op_source(operand: &Operand) -> Option<Vop3Src> {
         .map(Vop3Src::Inline)
         .or_else(|| vgpr(operand).map(Vop3Src::Vgpr))
         .or_else(|| scalar_register(operand).map(Vop3Src::Sgpr))
+}
+
+/// A VGPR pair's or an aligned SGPR pair's words, low first.
+fn pair_words(operand: &Operand) -> Option<[Vop3Src; 2]> {
+    vgprs::<2>(operand)
+        .map(|pair| pair.map(Vop3Src::Vgpr))
+        .or_else(|| sgprs::<2>(operand).map(|pair| pair.map(Vop3Src::Sgpr)))
+}
+
+/// A constant's two words after sign extension, low first.
+fn constant_words(value: i64) -> [Vop3Src; 2] {
+    [value as u32, (value >> 32) as u32].map(Vop3Src::Inline)
+}
+
+/// A 64-bit source's words: a register pair or an inline integer, which sign-extends.
+fn source_words(operand: &Operand) -> Result<[Vop3Src; 2], &'static str> {
+    match operand {
+        Operand::Imm(value) if (-16..=64).contains(value) => Ok(constant_words(*value)),
+        _ => pair_words(operand).ok_or("expected a register pair or an inline integer constant"),
+    }
 }
 
 /// A scalar register an instruction reads: an SGPR, or ttmp7 or ttmp9.
@@ -1566,6 +1646,80 @@ mod tests {
         let in_pair = instruction_error(&with("v_cmp_eq_u32_e64 s[2:3], v2, v1"));
         let reason = "expected vcc_lo or an SGPR destination";
         assert_eq!(in_pair, (1, "v_cmp_eq_u32_e64".into(), reason));
+    }
+
+    #[test]
+    fn lowers_a_64_bit_comparison() {
+        use ir::{CmpPredicate::*, Signedness::*};
+        let with = |line: &str| COPY.replace("v_lshlrev_b32_e32 v0, 2, v0", line);
+        let lowered = |line: &str| lower(&with(line)).unwrap().instructions.as_slice()[1].clone();
+        let vgprs = |first| [first, first + 1].map(|reg| Vop3Src::Vgpr(Vgpr(reg)));
+        let constant = |low, high| [low, high].map(Vop3Src::Inline);
+
+        let predicates = [
+            ("lt", Lt),
+            ("eq", Eq),
+            ("le", Le),
+            ("gt", Gt),
+            ("ne", Ne),
+            ("ge", Ge),
+        ];
+        for (name, op) in predicates {
+            for (kind, signedness) in [("i64", Signed), ("u64", Unsigned)] {
+                let compare = |dst, src0, src1| Cmp64 {
+                    op,
+                    signedness,
+                    dst,
+                    src0,
+                    src1,
+                };
+                let e32 = lowered(&format!("v_cmp_{name}_{kind}_e32 vcc_lo, v[3:4], v[1:2]"));
+                assert_eq!(e32, compare(LaneMask::Vcc, vgprs(3), vgprs(1)));
+                let e64 = lowered(&format!("v_cmp_{name}_{kind}_e64 s2, v[1:2], 0"));
+                let mask = LaneMask::Sgpr(Sgpr(2));
+                assert_eq!(e64, compare(mask, vgprs(1), constant(0, 0)));
+            }
+        }
+
+        // A source is also an aligned SGPR pair, and a VGPR pair may start at an odd register.
+        let Cmp64 {
+            dst, src0, src1, ..
+        } = lowered("v_cmp_gt_u64_e64 vcc_lo, v[5:6], s[8:9]")
+        else {
+            panic!("expected a 64-bit comparison");
+        };
+        let scalars = [8, 9].map(|reg| Vop3Src::Sgpr(Sgpr(reg)));
+        assert_eq!((dst, src0, src1), (LaneMask::Vcc, vgprs(5), scalars));
+
+        // An inline integer sign-extends, also in an unsigned comparison.
+        let first = |line: &str| match lowered(line) {
+            Cmp64 { src0, .. } => src0,
+            other => panic!("expected a 64-bit comparison, found {other:?}"),
+        };
+        for kind in ["i64", "u64"] {
+            let e32 = format!("v_cmp_lt_{kind}_e32 vcc_lo, -16, v[1:2]");
+            assert_eq!(first(&e32), constant(0xffff_fff0, u32::MAX), "{e32}");
+            let e64 = format!("v_cmp_lt_{kind}_e64 s2, 64, v[1:2]");
+            assert_eq!(first(&e64), constant(64, 0), "{e64}");
+        }
+
+        let error = |line: &str| instruction_error(&with(line)).2;
+        // The e32 form writes VCC and takes a VGPR pair as its second source.
+        let to_sgpr = error("v_cmp_lt_i64_e32 s2, v[3:4], v[1:2]");
+        assert_eq!(to_sgpr, "expected vcc_lo");
+        let constant_second = error("v_cmp_lt_i64_e32 vcc_lo, v[3:4], 0");
+        assert_eq!(constant_second, "expected a VGPR second source pair");
+        // A wave of 32 lanes has no mask in an SGPR pair.
+        let in_pair = error("v_cmp_lt_i64_e64 s[2:3], v[3:4], v[1:2]");
+        assert_eq!(in_pair, "expected vcc_lo or an SGPR destination");
+
+        let source = "expected a register pair or an inline integer constant";
+        for operand in ["v1", "s[5:6]", "1.0", "65", "-17"] {
+            let line = format!("v_cmp_lt_i64_e64 s2, v[3:4], {operand}");
+            assert_eq!(error(&line), source, "{line}");
+        }
+        let count = error("v_cmp_lt_i64_e64 s2, v[3:4]");
+        assert_eq!(count, "unsupported operand count");
     }
 
     #[test]

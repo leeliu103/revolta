@@ -6,7 +6,9 @@ use revolta_expr::symbolic_full::{
     self, ExprArena, ExprId, ExprNode, IntegerRounding, Real, Type, Width,
 };
 
-use crate::ir::{BinOp, CmpOp, DualHalf, LaneMask, TernaryOp, UnaryOp, Vgpr, Vop3Src};
+use crate::ir::{
+    BinOp, CmpOp, CmpPredicate, DualHalf, LaneMask, Signedness, TernaryOp, UnaryOp, Vgpr, Vop3Src,
+};
 
 use super::EvalError;
 use super::wave::{WaveRegisters, as_f32, concrete_word};
@@ -183,6 +185,40 @@ pub(super) fn evaluate_cmp_e64(
         ),
     };
     compare(arena, lane, op, a, b)
+}
+
+/// The boolean `src0 op src1` in `lane`, reading each source as two concrete words,
+/// low word first, that together form one 64-bit integer of the given signedness.
+pub(super) fn evaluate_cmp64(
+    arena: &mut ExprArena,
+    registers: &WaveRegisters,
+    lane: usize,
+    op: CmpPredicate,
+    signedness: Signedness,
+    src0: [Vop3Src; 2],
+    src1: [Vop3Src; 2],
+) -> Result<ExprId, EvalError> {
+    let words = [
+        registers.read_src(arena, lane, src0[0])?,
+        registers.read_src(arena, lane, src0[1])?,
+        registers.read_src(arena, lane, src1[0])?,
+        registers.read_src(arena, lane, src1[1])?,
+    ];
+    let [a_low, a_high, b_low, b_high] = concrete_words(arena, lane, words)?;
+    let a = (u64::from(a_high) << 32) | u64::from(a_low);
+    let b = (u64::from(b_high) << 32) | u64::from(b_low);
+    let order = match signedness {
+        Signedness::Signed => (a as i64).cmp(&(b as i64)),
+        Signedness::Unsigned => a.cmp(&b),
+    };
+    Ok(arena.bool_val(match op {
+        CmpPredicate::Lt => order.is_lt(),
+        CmpPredicate::Eq => order.is_eq(),
+        CmpPredicate::Le => order.is_le(),
+        CmpPredicate::Gt => order.is_gt(),
+        CmpPredicate::Ne => order.is_ne(),
+        CmpPredicate::Ge => order.is_ge(),
+    }))
 }
 
 /// The bitwise (in)equality of two f32 words of which one is symbolic, the shared bit equality
@@ -922,6 +958,53 @@ mod tests {
         // No real has a NaN's bits.
         let nan = compared(CmpOp::EqU32, x, Vop3Src::Inline(0x7fc0_0000));
         assert_eq!(nan, Err(EvalError::SymbolicWord { lane: 3 }));
+    }
+
+    #[test]
+    fn compares_64_bit_integers_as_two_words_low_first() {
+        let mut arena = ExprArena::new();
+        let mut registers = WaveRegisters::default();
+        // a = 0xffff_ffff_0000_0005 in v[1:2] and b = 0x0000_0001_0000_0000 in s[4:5]: a is
+        // below b as signed and above it as unsigned.
+        for (reg, word) in [(1, 5), (2, 0xffff_ffff)] {
+            let word = arena.int(word);
+            registers.write_vgpr(3, Vgpr(reg), word).unwrap();
+        }
+        for (reg, word) in [(4, 0), (5, 1)] {
+            registers.write_sgpr(Sgpr(reg), arena.int(word)).unwrap();
+        }
+        let name = arena.intern_string("a");
+        let symbolic = arena.input_element(name, 0);
+        registers.write_vgpr(3, Vgpr(6), symbolic).unwrap();
+
+        let a = [1, 2].map(|reg| Vop3Src::Vgpr(Vgpr(reg)));
+        let b = [4, 5].map(|reg| Vop3Src::Sgpr(Sgpr(reg)));
+        let same = [5, 0xffff_ffff].map(Vop3Src::Inline);
+        let mut compared = |op, signedness, src0, src1| {
+            let predicate = evaluate_cmp64(&mut arena, &registers, 3, op, signedness, src0, src1);
+            predicate.map(|predicate| arena.display_expr(predicate))
+        };
+        let expected = [
+            (CmpPredicate::Lt, [true, false, false]),
+            (CmpPredicate::Eq, [false, false, true]),
+            (CmpPredicate::Le, [true, false, true]),
+            (CmpPredicate::Gt, [false, true, false]),
+            (CmpPredicate::Ne, [true, true, false]),
+            (CmpPredicate::Ge, [false, true, true]),
+        ];
+        for (op, [signed, unsigned, equal]) in expected {
+            let below = compared(op, Signedness::Signed, a, b).unwrap();
+            assert_eq!(below, signed.to_string());
+            let above = compared(op, Signedness::Unsigned, a, b).unwrap();
+            assert_eq!(above, unsigned.to_string());
+            let constant = compared(op, Signedness::Signed, a, same).unwrap();
+            assert_eq!(constant, equal.to_string());
+        }
+
+        // A comparison needs every word's bits.
+        let unknown = [Vop3Src::Vgpr(Vgpr(6)), Vop3Src::Vgpr(Vgpr(2))];
+        let refused = compared(CmpPredicate::Eq, Signedness::Unsigned, unknown, b);
+        assert_eq!(refused, Err(EvalError::SymbolicWord { lane: 3 }));
     }
 
     #[test]

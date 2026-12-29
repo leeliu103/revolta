@@ -12,8 +12,9 @@ use crate::ir::{
 
 use super::EvalError;
 use super::arithm::{
-    evaluate_bin_op, evaluate_cmp, evaluate_cmp_e64, evaluate_cndmask, evaluate_cndmask_e64,
-    evaluate_dual_half, evaluate_fmac, evaluate_ldexp_f32, evaluate_ternary_op, evaluate_unary_op,
+    evaluate_bin_op, evaluate_cmp, evaluate_cmp_e64, evaluate_cmp64, evaluate_cndmask,
+    evaluate_cndmask_e64, evaluate_dual_half, evaluate_fmac, evaluate_ldexp_f32,
+    evaluate_ternary_op, evaluate_unary_op,
 };
 use super::barrier::Barrier;
 use super::declarations::declare_orders;
@@ -171,6 +172,7 @@ impl<'a> Interpreter<'a> {
             | LoweredInstr::LdexpF32 { .. }
             | LoweredInstr::Cmp { .. }
             | LoweredInstr::CmpE64 { .. }
+            | LoweredInstr::Cmp64 { .. }
             | LoweredInstr::CndMask32 { .. }
             | LoweredInstr::CndMask32E64 { .. }
             | LoweredInstr::CarryOp32 { .. }
@@ -215,6 +217,15 @@ impl<'a> Interpreter<'a> {
                 src1,
             } => self.write_comparison(wave, *dst, |arena, registers, lane| {
                 evaluate_cmp_e64(arena, registers, lane, *op, *src0, *src1)
+            }),
+            LoweredInstr::Cmp64 {
+                op,
+                signedness,
+                dst,
+                src0,
+                src1,
+            } => self.write_comparison(wave, *dst, |arena, registers, lane| {
+                evaluate_cmp64(arena, registers, lane, *op, *signedness, *src0, *src1)
             }),
             LoweredInstr::CarryOp32 {
                 op,

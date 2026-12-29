@@ -186,6 +186,24 @@ pub enum LaneMask {
     Sgpr(Sgpr),
 }
 
+/// The relation tested between two ordered values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CmpPredicate {
+    Lt,
+    Eq,
+    Le,
+    Gt,
+    Ne,
+    Ge,
+}
+
+/// Whether a comparison orders integer words as signed or unsigned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Signedness {
+    Signed,
+    Unsigned,
+}
+
 /// A VOPC comparison of two sources, read as f32s or, for the integer ops, as words.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CmpOp {
@@ -614,6 +632,16 @@ pub enum LoweredInstr {
         src0: Vop3Src,
         src1: Vgpr,
     },
+    /// Sets each lane's bit of VCC or an SGPR mask to `src0 op src1`. Each source is two
+    /// concrete words, low word first, that form one 64-bit integer of the given signedness.
+    /// Lowering enforces each encoding's source forms.
+    Cmp64 {
+        op: CmpPredicate,
+        signedness: Signedness,
+        dst: LaneMask,
+        src0: [Vop3Src; 2],
+        src1: [Vop3Src; 2],
+    },
     /// Sets each lane's bit of VCC or an SGPR mask to `src0 op src1`.
     CmpE64 {
         op: CmpOp,
@@ -751,6 +779,7 @@ impl LoweredInstr {
             Self::UnaryOp { .. } => "vector op (1 source)",
             Self::TernaryOp { .. } => "vector op (3 sources)",
             Self::Cmp { .. } | Self::CmpE64 { .. } => "v_cmp",
+            Self::Cmp64 { .. } => "v_cmp (64-bit)",
             Self::LdexpF32 { .. } => "v_ldexp_f32",
             Self::CndMask32 { .. } => "v_cndmask_b32",
             Self::CndMask32E64 { .. } => "v_cndmask_b32 (e64)",
