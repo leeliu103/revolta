@@ -4,6 +4,7 @@ use std::collections::VecDeque;
 
 use id_collections::id_type;
 use revolta_expr::arithmetic::encoding::{self, FloatFormat};
+use revolta_expr::arithmetic::same_value;
 use revolta_expr::symbolic_full::{ExprArena, ExprId, Type, Width};
 use revolta_graph::AsyncOpId;
 
@@ -246,7 +247,7 @@ impl WaveRegisters {
         }
     }
 
-    /// Read a lane's vector register as a word in either form, as stores do.
+    /// Read a lane's vector register as a word in either form, as stores and lane exchanges do.
     pub(super) fn read_vgpr_word(&self, lane: usize, reg: Vgpr) -> Result<Word, EvalError> {
         match self.vector[lane].values[usize::from(reg.0)] {
             RegValue::Ready(word) => Ok(word),
@@ -502,6 +503,21 @@ impl WaveRegisters {
     }
 }
 
+/// Whether two words hold the same value, or the same two bf16 halves.
+pub(super) fn same_word(arena: &ExprArena, a: Word, b: Word) -> bool {
+    match (a, b) {
+        (Word::Value(a), Word::Value(b)) => same_value(arena, a, b),
+        (
+            Word::Bf16 { low, high },
+            Word::Bf16 {
+                low: other_low,
+                high: other_high,
+            },
+        ) => same_value(arena, low, other_low) && same_value(arena, high, other_high),
+        _ => false,
+    }
+}
+
 /// A concrete value as the 32-bit word it is; `None` for a symbolic or wider value.
 pub(super) fn concrete_word(arena: &ExprArena, value: ExprId) -> Option<u32> {
     arena
@@ -603,5 +619,19 @@ mod tests {
         assert_eq!(registers.read_vgpr_word(lane, reg), Ok(pair));
         let halves = EvalError::Bf16Halves { lane, reg };
         assert_eq!(registers.read_vgpr(lane, reg), Err(halves));
+    }
+
+    #[test]
+    fn words_are_the_same_in_their_one_value_or_in_both_halves() {
+        let mut arena = ExprArena::new();
+        let name = arena.intern_string("a");
+        let [a, b, c] = [0, 1, 2].map(|index| arena.input_element(name, index));
+        let pair = |low, high| Word::Bf16 { low, high };
+
+        assert!(same_word(&arena, Word::Value(a), Word::Value(a)));
+        assert!(same_word(&arena, pair(a, b), pair(a, b)));
+        assert!(!same_word(&arena, pair(a, b), pair(a, c)));
+        assert!(!same_word(&arena, pair(a, b), pair(c, b)));
+        assert!(!same_word(&arena, Word::Value(a), pair(a, a)));
     }
 }

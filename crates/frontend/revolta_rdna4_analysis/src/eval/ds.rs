@@ -4,13 +4,10 @@
 
 use std::collections::BTreeMap;
 
-use revolta_expr::arithmetic::same_value;
-use revolta_expr::symbolic_full::ExprId;
-
 use crate::ir::{DsLoadDst, DsStoreData, InstrId, LoweredInstr, Vgpr};
 
 use super::lds::{LdsLaneAccess, LdsRace};
-use super::wave::{DsInFlight, LANES, WaveId};
+use super::wave::{DsInFlight, LANES, WaveId, same_word};
 use super::word::Word;
 use super::{EvalError, Interpreter};
 
@@ -76,9 +73,8 @@ impl Interpreter<'_> {
         for lane in 0..LANES {
             let start_address = self.lds_address(wave, lane, address_reg, u32::from(offset))?;
             let loaded_values = self.lds.read(start_address, word_count)?;
-            let loaded_words: Vec<Word> = loaded_values.into_iter().map(Word::Value).collect();
             let registers = &mut self.waves[wave].registers;
-            registers.start_vector_load(lane, destination_regs, &loaded_words)?;
+            registers.start_vector_load(lane, destination_regs, &loaded_values)?;
         }
         Ok(())
     }
@@ -101,11 +97,11 @@ impl Interpreter<'_> {
             let address = registers.read_concrete_address_vgpr(&self.arena, lane, addr)?;
             // RDNA 4 uses index bits [6:2] to select the source lane; no LDS memory is accessed.
             let source_lane = ((address.wrapping_add(u32::from(offset)) >> 2) & 31) as usize;
-            values.push((lane, registers.read_vgpr(source_lane, src)?));
+            values.push((lane, registers.read_vgpr_word(source_lane, src)?));
         }
 
         for (lane, value) in values {
-            registers.start_vector_load(lane, &[dst], &[Word::Value(value)])?;
+            registers.start_vector_load(lane, &[dst], &[value])?;
         }
         Ok(())
     }
@@ -120,14 +116,14 @@ impl Interpreter<'_> {
         data: DsStoreData,
     ) -> Result<(), EvalError> {
         let pc = self.waves[wave].pc;
-        let mut writers: BTreeMap<u32, (LdsLaneAccess, ExprId)> = BTreeMap::new();
+        let mut writers: BTreeMap<u32, (LdsLaneAccess, Word)> = BTreeMap::new();
         for lane in 0..LANES {
             let access = LdsLaneAccess { wave, lane, pc };
             let start_address = self.lds_address(wave, lane, address_reg, u32::from(offset))?;
             let registers = &self.waves[wave].registers;
             let mut values = Vec::new();
             for source_reg in data.regs() {
-                let value = registers.read_vgpr(lane, source_reg)?;
+                let value = registers.read_vgpr_word(lane, source_reg)?;
                 values.push(value);
             }
             let addresses = self
@@ -136,7 +132,7 @@ impl Interpreter<'_> {
             for (address, &value) in addresses.into_iter().zip(&values) {
                 if let Some((earlier, stored)) = writers.insert(address, (access, value))
                     && earlier.lane != lane
-                    && !same_value(&self.arena, stored, value)
+                    && !same_word(&self.arena, stored, value)
                 {
                     let race = LdsRace {
                         address,

@@ -2,9 +2,11 @@
 
 use revolta_expr::arithmetic::encoding::{self, FloatFormat};
 use revolta_expr::symbolic_full::{ExprArena, ExprId};
+use revolta_graph::StoredValue;
 
 /// A word holds one value, which every instruction reads, or two bf16 halves, each a real,
-/// which only instructions that read bf16 halves accept; memory keeps either form.
+/// which only instructions that read bf16 halves accept; memory and lane exchanges keep
+/// either form.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Word {
     Value(ExprId),
@@ -23,6 +25,14 @@ impl Word {
                 let high = bf16_from_bits(arena, (bits >> 16) as u16)?;
                 Some([low, high])
             }
+        }
+    }
+
+    /// The event graph's record of the word as a store writes it.
+    pub fn stored(self) -> StoredValue {
+        match self {
+            Word::Value(value) => StoredValue::Scalar(value),
+            Word::Bf16 { low, high } => StoredValue::Pair(low, high),
         }
     }
 }

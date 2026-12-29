@@ -4,11 +4,10 @@
 
 use std::collections::BTreeMap;
 
-use revolta_expr::arithmetic::same_value;
 use revolta_graph::{
     ArrivalOrdering, AsyncOpId, ContributionKind, Effect, Footprint, GenerationCounter,
     GenerationEvidence, GenerationId, GenerationKind, GroupWait, OrdinaryAccess, ProgramPoint,
-    Space, StoredValue, SyncObjectId, SyncObjectKind, ThreadIdx,
+    Space, SyncObjectId, SyncObjectKind, ThreadIdx,
 };
 
 use crate::ir::{InstrId, LoweredInstr, Vgpr};
@@ -16,7 +15,7 @@ use crate::ir::{InstrId, LoweredInstr, Vgpr};
 use super::EvalError;
 use super::declarations::DS;
 use super::interp::Interpreter;
-use super::wave::{LANES, WaveId};
+use super::wave::{LANES, WaveId, same_word};
 
 fn thread(wave: WaveId) -> ThreadIdx {
     ThreadIdx(wave.0)
@@ -98,10 +97,10 @@ impl Interpreter<'_> {
     ) -> Result<bool, EvalError> {
         let registers = &self.waves[wave].registers;
         let (a, b) = (
-            registers.read_vgpr(a, a_reg)?,
-            registers.read_vgpr(b, b_reg)?,
+            registers.read_vgpr_word(a, a_reg)?,
+            registers.read_vgpr_word(b, b_reg)?,
         );
-        Ok(same_value(&self.arena, a, b))
+        Ok(same_word(&self.arena, a, b))
     }
 
     /// The LDS words the instruction accesses in every lane, in lane order. A lane exchange
@@ -148,8 +147,8 @@ impl Interpreter<'_> {
     fn lds_access(&self, wave: WaveId, word: LdsWord) -> Result<OrdinaryAccess, EvalError> {
         let effect = match word.source {
             Some((lane, reg)) => {
-                let stored = self.waves[wave].registers.read_vgpr(lane, reg)?;
-                Effect::Write(StoredValue::Scalar(stored))
+                let stored = self.waves[wave].registers.read_vgpr_word(lane, reg)?;
+                Effect::Write(stored.stored())
             }
             None => Effect::Read,
         };

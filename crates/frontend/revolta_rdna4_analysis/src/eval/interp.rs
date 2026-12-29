@@ -584,6 +584,75 @@ mod tests {
     }
 
     #[test]
+    fn lds_words_and_lane_exchanges_keep_two_bf16_halves() {
+        let bf16 = arrays(128).map(|array| ArrayDef {
+            element: Element::Bf16,
+            ..array
+        });
+        // The copy kernel with LDS, where `lines` move each loaded word from v1 to v2.
+        let moved = |load: &str, lines: &[&str]| {
+            let lines = format!("{}\n\tglobal_store_b32 v0, v2, s[2:3]", lines.join("\n\t"));
+            COPY.replace(
+                ".amdhsa_group_segment_fixed_size 0",
+                ".amdhsa_group_segment_fixed_size 256",
+            )
+            .replace("global_load_b32 v1, v0, s[0:1]", load)
+            .replace("global_store_b32 v0, v1, s[2:3]", &lines)
+        };
+        let own = "global_load_b32 v1, v0, s[0:1]";
+        let elements = |index: fn(u64) -> u64| -> Vec<_> {
+            (0..128).map(|i| (i, format!("in[{}]", index(i)))).collect()
+        };
+
+        // Through each work-item's own LDS word, whose store the event graph records as a pair.
+        let through = [
+            "ds_store_b32 v0, v1",
+            "s_wait_dscnt 0x0",
+            "ds_load_b32 v2, v0",
+            "s_wait_dscnt 0x0",
+        ];
+        let stored = moved(own, &through);
+        assert_eq!(
+            run_on(&stored, &bf16),
+            (Terminal::Completed, elements(|i| i))
+        );
+        let kernel = lower(&stored);
+        let mut interp = interpreter(&kernel, &bf16);
+        interp.run(&kernel);
+        let dump = interp.finish(revolta_graph::Terminal::Completed).0.dump();
+        assert!(dump.contains("write ordinary shared by t0 [0x0,+4) = (n"));
+
+        // From the lane beside it.
+        let beside = [
+            "v_xor_b32_e32 v3, 4, v0",
+            "ds_bpermute_b32 v2, v3, v1",
+            "s_wait_dscnt 0x0",
+        ];
+        let exchanged = run_on(&moved(own, &beside), &bf16);
+        assert_eq!(exchanged, (Terminal::Completed, elements(|i| i ^ 2)));
+
+        // Every lane stores to the LDS word at 0: the same two halves are one store, others race.
+        let shared = [
+            "v_mov_b32_e32 v3, 0",
+            "ds_store_b32 v3, v1",
+            "s_wait_dscnt 0x0",
+            "ds_load_b32 v2, v3",
+            "s_wait_dscnt 0x0",
+        ];
+        let first = "v_mov_b32_e32 v3, 0\n\tglobal_load_b32 v1, v3, s[0:1]";
+        let uniform = run_on(&moved(first, &shared[1..]), &bf16);
+        assert_eq!(uniform, (Terminal::Completed, elements(|i| i % 2)));
+        let race = run_on(&moved(own, &shared), &bf16).0;
+        assert!(matches!(
+            race,
+            Terminal::Aborted {
+                error: EvalError::LdsRace(_),
+                ..
+            }
+        ));
+    }
+
+    #[test]
     fn both_halves_of_a_dual_instruction_read_before_either_writes() {
         let lines = [
             "v_mov_b32_e32 v10, 100",
