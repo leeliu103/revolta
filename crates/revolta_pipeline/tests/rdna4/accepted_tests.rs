@@ -401,3 +401,14 @@ fn the_scalar_alu_ops_kernel_writes_its_expected_outputs() {
         &[array_of("out", out, 64 * 128, ArrayKind::Output(U32))],
     );
 }
+
+// Test that dscnt 1 completes every DS instruction in flight but the last, writes included.
+#[test]
+fn a_partial_ds_wait_completes_all_but_the_last_instructions() {
+    let arrays = [
+        array("input", 0x10000, ArrayKind::Input),
+        array("output", 0x20000, ArrayKind::Output(F32)),
+    ];
+    let kernarg: Vec<u8> = arrays.iter().flat_map(|a| a.base.to_le_bytes()).collect();
+    common::rdna4::check_run_kernel("success/lgkm_wait", "partial_wait", 64, &kernarg, &arrays);
+}
