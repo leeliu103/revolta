@@ -19,6 +19,10 @@ pub(super) struct Barrier {
     completed: u64,
     /// Each wave's signal it has not yet waited for: the phase it signaled in.
     pending: HashMap<WaveId, u64>,
+    /// The latest phase a wave waited for.
+    waited: Option<u64>,
+    /// The earliest phase a wave signaled in and exited without waiting for.
+    abandoned: Option<u64>,
 }
 
 impl Interpreter<'_> {
@@ -40,6 +44,8 @@ impl Interpreter<'_> {
         let Some(&phase) = self.barrier.pending.get(&wave) else {
             return Err(EvalError::BarrierMisuse(BarrierMisuse::WaitWithoutSignal));
         };
+        self.barrier.waited = self.barrier.waited.max(Some(phase));
+        self.check_abandoned_signals()?;
         if phase < self.barrier.completed {
             self.barrier.pending.remove(&wave);
             self.record_barrier_wake(wave, pc, phase);
@@ -47,6 +53,27 @@ impl Interpreter<'_> {
         }
         self.waves[wave].status = Status::AtBarrier { phase };
         Ok(false)
+    }
+
+    /// `wave` exits, possibly on a signal it did not wait for.
+    pub(super) fn barrier_exit(&mut self, wave: WaveId) -> Result<(), EvalError> {
+        if let Some(&phase) = self.barrier.pending.get(&wave) {
+            let earlier = self.barrier.abandoned.unwrap_or(phase);
+            self.barrier.abandoned = Some(earlier.min(phase));
+        }
+        self.check_abandoned_signals()
+    }
+
+    /// "Waves should not signal then exit - this could leave the barrier in an unusable state"
+    /// (RDNA 4 guide 5.6), which matters only to a wave that still waits: none may wait for a
+    /// phase a wave exited on its signal in, or for a later one.
+    fn check_abandoned_signals(&self) -> Result<(), EvalError> {
+        match (self.barrier.abandoned, self.barrier.waited) {
+            (Some(abandoned), Some(waited)) if abandoned <= waited => {
+                Err(EvalError::BarrierMisuse(BarrierMisuse::SignalThenExit))
+            }
+            _ => Ok(()),
+        }
     }
 
     /// Complete the forming phase if every wave that has not exited signaled in it.

@@ -13,6 +13,9 @@ pub enum BarrierMisuse {
     SignalTwice,
     /// An `s_barrier_wait` with no `s_barrier_signal` since the wave's last wait.
     WaitWithoutSignal,
+    /// A wave exits on a signal it did not wait for, and a wave waits for that signal's phase
+    /// or a later one.
+    SignalThenExit,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -169,6 +172,13 @@ impl fmt::Display for EvalError {
                 write!(
                     f,
                     "s_barrier_wait has no preceding s_barrier_signal of its wave to wait for"
+                )
+            }
+            Self::BarrierMisuse(BarrierMisuse::SignalThenExit) => {
+                write!(
+                    f,
+                    "a wave exits on an s_barrier_signal it did not wait for while a wave waits \
+                     at the barrier, which can leave the barrier unusable"
                 )
             }
             Self::UnsupportedInstruction => write!(f, "unsupported instruction"),

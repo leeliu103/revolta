@@ -123,6 +123,7 @@ impl<'a> Interpreter<'a> {
         let mut next = InstrId(pc.0 + 1);
         match instruction {
             LoweredInstr::EndPgm => {
+                self.barrier_exit(wave)?;
                 // The AMD frontend completes a wave's DS instructions at `s_endpgm`, with a TODO
                 // to confirm it in the ISA; the same holds here.
                 self.wait_ds(wave, 0);
@@ -1167,6 +1168,31 @@ mod tests {
         // The second wave passes its first wait once both signaled.
         let again = aborted(1, 8, BarrierMisuse::WaitWithoutSignal);
         assert_eq!(end_with(&[signal, wait, wait]), again);
+    }
+
+    #[test]
+    fn a_wave_may_exit_instead_of_signaling_but_not_on_a_signal_another_waits_for() {
+        let (signal, wait) = ("s_barrier_signal -1", "s_barrier_wait -1");
+        // Only work-item 5 passes, a lane of the first wave.
+        let compare = "v_cmp_eq_u32_e64 vcc_lo, 20, v0";
+        let (first_leaves, second_leaves) = ("s_cbranch_vccnz .Lend", "s_cbranch_vccz .Lend");
+
+        // The second wave exits without a signal, which completes the first wave's wait.
+        let unsignaled = [compare, second_leaves, signal, wait, ".Lend:"];
+        assert_eq!(end_with(&unsignaled), Terminal::Completed);
+        // No wave waits for the signal each wave exits on.
+        assert_eq!(end_with(&[signal, wait, signal]), Terminal::Completed);
+
+        // One wave exits on its signal and the other waits for it, in either order.
+        let aborted = |pc| Terminal::Aborted {
+            wave: WaveId(1),
+            pc: InstrId(pc),
+            error: EvalError::BarrierMisuse(BarrierMisuse::SignalThenExit),
+        };
+        let at_the_wait = [signal, compare, first_leaves, wait, ".Lend:"];
+        assert_eq!(end_with(&at_the_wait), aborted(9));
+        let at_the_exit = [signal, compare, second_leaves, wait, ".Lend:"];
+        assert_eq!(end_with(&at_the_exit), aborted(10));
     }
 
     #[test]
