@@ -284,10 +284,16 @@ fn lower_instruction(
         }),
         ("v_cmp_lt_f32_e32", operands) => lower_cmp(ir::CmpOp::LtF32, operands),
         ("v_cmp_le_f32_e32", operands) => lower_cmp(ir::CmpOp::LeF32, operands),
+        ("v_cmp_eq_f32_e32", operands) => lower_cmp(ir::CmpOp::EqF32, operands),
+        ("v_cmp_lg_f32_e32", operands) => lower_cmp(ir::CmpOp::LgF32, operands),
         ("v_cmp_gt_f32_e32", operands) => lower_cmp(ir::CmpOp::GtF32, operands),
+        ("v_cmp_ge_f32_e32", operands) => lower_cmp(ir::CmpOp::GeF32, operands),
         ("v_cmp_lt_f32_e64", operands) => lower_cmp_e64(ir::CmpOp::LtF32, operands),
+        ("v_cmp_eq_f32_e64", operands) => lower_cmp_e64(ir::CmpOp::EqF32, operands),
         ("v_cmp_le_f32_e64", operands) => lower_cmp_e64(ir::CmpOp::LeF32, operands),
         ("v_cmp_gt_f32_e64", operands) => lower_cmp_e64(ir::CmpOp::GtF32, operands),
+        ("v_cmp_lg_f32_e64", operands) => lower_cmp_e64(ir::CmpOp::LgF32, operands),
+        ("v_cmp_ge_f32_e64", operands) => lower_cmp_e64(ir::CmpOp::GeF32, operands),
         ("v_cmp_eq_u32_e64", operands) => lower_cmp_e64(ir::CmpOp::EqU32, operands),
         ("v_cmp_ne_u32_e64", operands) => lower_cmp_e64(ir::CmpOp::NeU32, operands),
         ("v_cndmask_b32_e64", [dst, src0, src1, mask]) => Ok(CndMask32E64 {
@@ -1467,6 +1473,21 @@ mod tests {
         };
         assert_eq!(kernel.instructions.as_slice()[1], at_most);
 
+        let floats = [
+            ("eq", ir::CmpOp::EqF32),
+            ("lg", ir::CmpOp::LgF32),
+            ("ge", ir::CmpOp::GeF32),
+        ];
+        for (name, op) in floats {
+            let kernel = lower(&with(&format!("v_cmp_{name}_f32_e32 vcc_lo, v2, v1"))).unwrap();
+            let float = Cmp {
+                op,
+                src0: Vop3Src::Vgpr(Vgpr(2)),
+                src1: Vgpr(1),
+            };
+            assert_eq!(kernel.instructions.as_slice()[1], float);
+        }
+
         // The e32 form writes VCC and takes a VGPR as its second source.
         let opcode = || "v_cmp_gt_f32_e32".to_string();
         let to_sgpr = error("v_cmp_gt_f32_e32 s2, v0, v1");
@@ -1496,8 +1517,11 @@ mod tests {
         // A float comparison, with a constant as its second source.
         let floats = [
             ("lt", ir::CmpOp::LtF32),
+            ("eq", ir::CmpOp::EqF32),
             ("le", ir::CmpOp::LeF32),
             ("gt", ir::CmpOp::GtF32),
+            ("lg", ir::CmpOp::LgF32),
+            ("ge", ir::CmpOp::GeF32),
         ];
         for (name, op) in floats {
             let kernel = lower(&with(&format!("v_cmp_{name}_f32_e64 s2, v1, 4.0"))).unwrap();

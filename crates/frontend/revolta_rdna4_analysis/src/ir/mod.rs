@@ -194,6 +194,10 @@ pub enum CmpOp {
     LtF32,
     LeF32,
     GtF32,
+    GeF32,
+    EqF32,
+    /// Less or greater: an ordered not-equal, which is `!=` for Revolta's NaN-free reals.
+    LgF32,
 }
 
 impl CmpOp {
@@ -201,7 +205,9 @@ impl CmpOp {
     pub fn is_f32(self) -> bool {
         match self {
             Self::EqU32 | Self::NeU32 => false,
-            Self::LtF32 | Self::LeF32 | Self::GtF32 => true,
+            Self::LtF32 | Self::LeF32 | Self::GtF32 | Self::GeF32 | Self::EqF32 | Self::LgF32 => {
+                true
+            }
         }
     }
 }
