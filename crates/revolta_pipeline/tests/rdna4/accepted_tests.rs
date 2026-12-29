@@ -428,3 +428,13 @@ fn a_partial_ds_wait_completes_all_but_the_last_instructions() {
         result.as_ref().is_ok_and(|run| run.terminal == expected)
     });
 }
+
+// Test a workgroup of 64 KiB of LDS, all that RDNA 4 allows: each lane reads back its neighbor's
+// word from the end of it.
+#[test]
+fn the_large_lds_kernel_writes_its_expected_outputs() {
+    common::rdna4::check_run(
+        "success/large_lds",
+        &[array("out", 0x10000, ArrayKind::Output(U32))],
+    );
+}
