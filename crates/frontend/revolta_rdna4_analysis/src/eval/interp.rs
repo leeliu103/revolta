@@ -6,8 +6,8 @@ use revolta_expr::symbolic_full::{ExprArena, ExprId, Type, Width};
 use revolta_graph::{EventGraph, GraphBuilder, Provenance};
 
 use crate::ir::{
-    BranchCondition, BufferLoadDst, CarryOp, InstrId, LaneMask, LoweredInstr, LoweredKernel, Vgpr,
-    Vop3Src,
+    BranchCondition, BufferLoadDst, BufferStoreSrc, CarryOp, InstrId, LaneMask, LoweredInstr,
+    LoweredKernel, Vgpr, Vop3Src,
 };
 
 use super::EvalError;
@@ -179,7 +179,8 @@ impl<'a> Interpreter<'a> {
             | LoweredInstr::Dual { .. }
             | LoweredInstr::GlobalLoad { .. }
             | LoweredInstr::GlobalStore { .. }
-            | LoweredInstr::BufferLoad { .. } => self.execute_value(wave, instruction)?,
+            | LoweredInstr::BufferLoad { .. }
+            | LoweredInstr::BufferStore { .. } => self.execute_value(wave, instruction)?,
         }
         self.waves[wave].pc = next;
         Ok(())
@@ -234,7 +235,8 @@ impl<'a> Interpreter<'a> {
             | LoweredInstr::Dual { .. }
             | LoweredInstr::GlobalLoad { .. }
             | LoweredInstr::GlobalStore { .. }
-            | LoweredInstr::BufferLoad { .. } => {
+            | LoweredInstr::BufferLoad { .. }
+            | LoweredInstr::BufferStore { .. } => {
                 for lane in 0..LANES {
                     self.execute_lane(wave, lane, instruction)?;
                 }
@@ -412,6 +414,9 @@ impl<'a> Interpreter<'a> {
             LoweredInstr::BufferLoad { dst, address } => match dst {
                 BufferLoadDst::U16(dst) => self.buffer_load_u16(wave, lane, *address, *dst),
                 BufferLoadDst::B32(dst) => self.buffer_load(wave, lane, *address, *dst),
+            },
+            LoweredInstr::BufferStore { src, address } => match src {
+                BufferStoreSrc::B16(src) => self.buffer_store_b16(wave, lane, *address, *src),
             },
             _ => Err(EvalError::UnsupportedInstruction),
         }
@@ -1017,6 +1022,73 @@ mod tests {
             },
         };
         assert_eq!(run_on(&waiting, &bf16_arrays(128)).0, pending);
+    }
+
+    #[test]
+    fn a_16_bit_buffer_store_writes_one_bf16_element() {
+        // The copy kernel storing through a buffer over the first `records` bytes of `out`.
+        let through = |records: u32, store: &str| {
+            let lines = [
+                "s_mov_b32 s4, s2",
+                "s_and_b32 s5, s3, 0xffff",
+                &format!("s_mov_b32 s6, {records}"),
+                "s_mov_b32 s7, 0x30020000",
+                store,
+            ];
+            COPY.replace("global_store_b32 v0, v1, s[2:3]", &lines.join("\n\t"))
+        };
+        let per_lane = "buffer_store_b16 v1, v0, s[4:7], null offen";
+        let [input, output] = bf16_arrays(128);
+        let bf16 = [input.clone(), output.clone()];
+        let [word_input, word_output] = arrays(64);
+
+        // Each work-item stores the low half of its word, in[2i], at byte 4i: the buffer's last
+        // two bytes are an element, and a store with one byte outside is dropped.
+        let lows = |count: u64| -> Vec<_> {
+            let low = |i| (2 * i, format!("in[{}]", 2 * i));
+            (0..count).map(low).collect()
+        };
+        let stored = run_on(&through(126, per_lane), &bf16);
+        assert_eq!(stored, (Terminal::Completed, lows(32)));
+        let short = run_on(&through(125, per_lane), &bf16);
+        assert_eq!(short, (Terminal::Completed, lows(31)));
+
+        // A concrete word's low half is the bf16 value of its bits.
+        let constant = through(126, per_lane).replace(
+            "global_load_b32 v1, v0, s[0:1]",
+            "v_mov_b32_e32 v1, 0x40003f80",
+        );
+        let ones: Vec<_> = (0..32u64).map(|i| (2 * i, "1".to_owned())).collect();
+        assert_eq!(run_on(&constant, &bf16), (Terminal::Completed, ones));
+
+        let aborted = |source: &str, arrays: &[ArrayDef], error| {
+            let terminal = Terminal::Aborted {
+                wave: WaveId(0),
+                pc: InstrId(9),
+                error,
+            };
+            assert_eq!(run_on(source, arrays).0, terminal);
+        };
+        // Two bytes of two elements are no element, and neither is half a word of an f32 output.
+        let odd = "buffer_store_b16 v1, v0, s[4:7], null offen offset:1";
+        let unwritten = |address| EvalError::GlobalWrite { address };
+        aborted(&through(126, odd), &bf16, unwritten(0x3001));
+        let words = [input, word_output];
+        aborted(&through(126, per_lane), &words, unwritten(0x3000));
+        // A symbolic word has no known halves.
+        let symbols = [word_input, output];
+        let invalid = EvalError::InvalidBf16Output { address: 0x3000 };
+        aborted(&through(126, per_lane), &symbols, invalid);
+
+        // A store outside the buffer does not read its register.
+        let waiting =
+            |records| through(records, per_lane).replace("s_wait_loadcnt 0x0", "s_wait_dscnt 0x0");
+        let pending = EvalError::PendingVgpr {
+            lane: 0,
+            reg: Vgpr(1),
+        };
+        aborted(&waiting(126), &bf16, pending);
+        assert_eq!(run_on(&waiting(0), &bf16), (Terminal::Completed, vec![]));
     }
 
     #[test]

@@ -166,6 +166,20 @@ impl GlobalMemory {
             .ok_or(EvalError::GlobalRead { address })
     }
 
+    /// Record one element of a bf16 output at the 2-byte aligned `address`.
+    pub fn store_bf16(&mut self, address: u64, value: ExprId) -> Result<(), EvalError> {
+        let is_bf16_output = |region: &&Region| {
+            matches!(region.kind, ArrayKind::Output(_)) && region.element == Element::Bf16
+        };
+        self.regions
+            .iter()
+            .filter(is_bf16_output)
+            .find_map(|region| region.index_of_element(address))
+            .ok_or(EvalError::GlobalWrite { address })?;
+        self.written.insert(address, value);
+        Ok(())
+    }
+
     /// Interpret a stored word according to the output's elements and record their
     /// mathematical values. Output elements cannot be loaded; a later store replaces them.
     pub fn store_dword(
@@ -514,6 +528,30 @@ mod tests {
             assert_eq!(
                 global.load_bf16(address, &mut arena),
                 Err(EvalError::GlobalRead { address })
+            );
+        }
+    }
+
+    #[test]
+    fn stores_one_element_of_a_bf16_output() {
+        let mut arena = ExprArena::new();
+        let arrays = [
+            bf16("in", 0x2000, ArrayKind::Input),
+            bf16("out", 0x3000, ArrayKind::Output(OutputType::F32)),
+            array("reals", 0x5000, ArrayKind::Output(OutputType::F32)),
+        ];
+        let mut global = GlobalMemory::new(&arrays, &KERNARG, &mut arena).unwrap();
+        let value = global.load_bf16(0x2000, &mut arena).unwrap();
+
+        // Every element is stored alone, the last of the 64 too.
+        global.store_bf16(0x3006, value).unwrap();
+        global.store_bf16(0x307e, value).unwrap();
+        assert_eq!(global.outputs(&arena)[0].1, [(3, value), (63, value)]);
+        // A byte inside an element, the array's end, an input and a word array hold none.
+        for address in [0x3005, 0x3080, 0x2000, 0x5000] {
+            assert_eq!(
+                global.store_bf16(address, value),
+                Err(EvalError::GlobalWrite { address })
             );
         }
     }

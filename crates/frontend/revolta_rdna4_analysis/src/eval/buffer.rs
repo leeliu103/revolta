@@ -1,4 +1,4 @@
-//! Raw buffer loads for a single lane.
+//! Raw buffer loads and stores for a single lane.
 //! A buffer resource defines the base address and bounds of each access to global memory.
 
 use revolta_expr::symbolic_full::Real;
@@ -130,5 +130,24 @@ impl Interpreter<'_> {
         self.waves[wave]
             .registers
             .start_vector_load(lane, &[dst], &[value])
+    }
+
+    /// Store the low bf16 half of `src` as one element of a bf16 output; nothing outside the
+    /// buffer.
+    pub(super) fn buffer_store_b16(
+        &mut self,
+        wave: WaveId,
+        lane: usize,
+        address: BufferAddress,
+        src: Vgpr,
+    ) -> Result<(), EvalError> {
+        let BufferRange::Inside(start) = self.buffer_range(wave, lane, address, 2)? else {
+            return Ok(());
+        };
+        let word = self.waves[wave].registers.read_vgpr_word(lane, src)?;
+        let [low, _] = word
+            .bf16_halves(&mut self.arena)
+            .ok_or(EvalError::InvalidBf16Output { address: start })?;
+        self.global.store_bf16(start, low)
     }
 }

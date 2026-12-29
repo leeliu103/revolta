@@ -272,6 +272,13 @@ impl BufferLoadDst {
     }
 }
 
+/// The VGPR a buffer store reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BufferStoreSrc {
+    /// The low 16 bits: a bf16 element.
+    B16(Vgpr),
+}
+
 /// The VGPRs a DS store reads at one address, one per 32 bits: a single VGPR.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DsStoreData {
@@ -668,6 +675,11 @@ pub enum LoweredInstr {
         dst: BufferLoadDst,
         address: BufferAddress,
     },
+    /// An access out of the buffer's range is dropped.
+    BufferStore {
+        src: BufferStoreSrc,
+        address: BufferAddress,
+    },
     /// Each lane stores `data` in the LDS at its address VGPR plus the byte `offset`.
     DsStore {
         addr: Vgpr,
@@ -743,6 +755,7 @@ impl LoweredInstr {
             Self::GlobalLoad { .. } => "global_load",
             Self::BufferLoad { .. } => "buffer_load",
             Self::GlobalStore { .. } => "global_store",
+            Self::BufferStore { .. } => "buffer_store",
             Self::GlobalInv => "global_inv",
             Self::DsStore { .. } => "ds_store",
             Self::DsLoad { .. } => "ds_load",
