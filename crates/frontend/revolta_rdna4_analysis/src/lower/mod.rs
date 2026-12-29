@@ -284,6 +284,9 @@ fn lower_instruction(
         ("v_cmp_lt_f32_e32", operands) => lower_cmp(ir::CmpOp::LtF32, operands),
         ("v_cmp_le_f32_e32", operands) => lower_cmp(ir::CmpOp::LeF32, operands),
         ("v_cmp_gt_f32_e32", operands) => lower_cmp(ir::CmpOp::GtF32, operands),
+        ("v_cmp_lt_f32_e64", operands) => lower_cmp_e64(ir::CmpOp::LtF32, operands),
+        ("v_cmp_le_f32_e64", operands) => lower_cmp_e64(ir::CmpOp::LeF32, operands),
+        ("v_cmp_gt_f32_e64", operands) => lower_cmp_e64(ir::CmpOp::GtF32, operands),
         ("v_cmp_eq_u32_e64", operands) => lower_cmp_e64(ir::CmpOp::EqU32, operands),
         ("v_cmp_ne_u32_e64", operands) => lower_cmp_e64(ir::CmpOp::NeU32, operands),
         ("v_cndmask_b32_e64", [dst, src0, src1, mask]) => Ok(CndMask32E64 {
@@ -1445,6 +1448,23 @@ mod tests {
         let kernel = lower(&with("v_cmp_ne_u32_e64 vcc_lo, v2, v1")).unwrap();
         let differ = compare(ir::CmpOp::NeU32, LaneMask::Vcc);
         assert_eq!(kernel.instructions.as_slice()[1], differ);
+
+        // A float comparison, with a constant as its second source.
+        let floats = [
+            ("lt", ir::CmpOp::LtF32),
+            ("le", ir::CmpOp::LeF32),
+            ("gt", ir::CmpOp::GtF32),
+        ];
+        for (name, op) in floats {
+            let kernel = lower(&with(&format!("v_cmp_{name}_f32_e64 s2, v1, 4.0"))).unwrap();
+            let float = CmpE64 {
+                op,
+                dst: LaneMask::Sgpr(Sgpr(2)),
+                src0: Vop3Src::Vgpr(Vgpr(1)),
+                src1: Vop3Src::Inline(0x4080_0000),
+            };
+            assert_eq!(kernel.instructions.as_slice()[1], float);
+        }
 
         // A wave of 32 lanes has no mask in an SGPR pair.
         let in_pair = instruction_error(&with("v_cmp_eq_u32_e64 s[2:3], v2, v1"));
