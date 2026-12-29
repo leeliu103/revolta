@@ -192,6 +192,7 @@ pub enum CmpOp {
     EqU32,
     NeU32,
     LtF32,
+    LeF32,
     GtF32,
 }
 
@@ -200,7 +201,7 @@ impl CmpOp {
     pub fn is_f32(self) -> bool {
         match self {
             Self::EqU32 | Self::NeU32 => false,
-            Self::LtF32 | Self::GtF32 => true,
+            Self::LtF32 | Self::LeF32 | Self::GtF32 => true,
         }
     }
 }

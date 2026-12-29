@@ -221,6 +221,7 @@ fn compare(
         CmpOp::EqU32 => arena.bool_val(unsigned(arena)?.is_eq()),
         CmpOp::NeU32 => arena.bool_val(unsigned(arena)?.is_ne()),
         CmpOp::LtF32 => arena.lt(F32, a, b),
+        CmpOp::LeF32 => arena.le(F32, a, b),
         CmpOp::GtF32 => arena.gt(F32, a, b),
     })
 }
@@ -717,6 +718,8 @@ mod tests {
 
         let less = compared(CmpOp::LtF32, Vop3Src::Vgpr(Vgpr(2)), Vgpr(1));
         assert_eq!(less, "(2 < a[0])");
+        let at_most = compared(CmpOp::LeF32, Vop3Src::Inline(0), Vgpr(1));
+        assert_eq!(at_most, "(0 <= a[0])");
     }
 
     #[test]
