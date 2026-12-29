@@ -9,8 +9,8 @@ use revolta_expr::SymbolicOutputs;
 use revolta_graph::{GraphConclusion, GraphReport, check_graph};
 use revolta_rdna4_analysis::frontend::parse::parse_kernel;
 use revolta_rdna4_analysis::{
-    AnalysisError, AnalysisResult, ArrayDef, ArrayKind, OutputType, Terminal, WorkgroupLaunch,
-    analyze,
+    AnalysisError, AnalysisResult, ArrayDef, ArrayKind, Element, OutputType, Terminal,
+    WorkgroupLaunch, analyze,
 };
 
 /// The source text of the RDNA 4 test kernel `tests/rdna4/<name>.s`.
@@ -103,6 +103,7 @@ pub fn array_of(name: &str, base: u64, len: u64, kind: ArrayKind) -> ArrayDef {
         base,
         len,
         kind,
+        element: Element::Word,
     }
 }
 
@@ -286,5 +287,6 @@ pub fn gemm_arrays([m, n, k]: [u64; 3]) -> [ArrayDef; 3] {
         base,
         len,
         kind,
+        element: Element::Word,
     })
 }

@@ -28,6 +28,7 @@ pub enum EvalError {
     SymbolicSgpr(Sgpr),
     SymbolicVcc { lane: usize },
     InvalidFloatVgpr { lane: usize, reg: Vgpr },
+    Bf16Halves { lane: usize, reg: Vgpr },
     InvalidFloatSgpr(Sgpr),
     InvalidFloatConstant(u32),
     LdsAccess { address: u64, size: u32 },
@@ -44,6 +45,7 @@ pub enum EvalError {
     GlobalWrite { address: u64 },
     InvalidFloatOutput { address: u64 },
     InvalidIntegerOutput { address: u64 },
+    InvalidBf16Output { address: u64 },
     BarrierMisuse(BarrierMisuse),
     UnsupportedInstruction,
     MissingEndPgm,
@@ -86,6 +88,11 @@ impl fmt::Display for EvalError {
                     reg.0
                 )
             }
+            Self::Bf16Halves { lane, reg } => write!(
+                f,
+                "v{} in lane {lane} holds two bf16 halves, which this instruction does not read",
+                reg.0
+            ),
             Self::InvalidFloatSgpr(reg) => {
                 write!(
                     f,
@@ -162,6 +169,10 @@ impl fmt::Display for EvalError {
                     "u32 output at {address:#x} must be a concrete 32-bit word"
                 )
             }
+            Self::InvalidBf16Output { address } => write!(
+                f,
+                "the word stored to the bf16 output at {address:#x} is not two bf16 values"
+            ),
             Self::BarrierMisuse(BarrierMisuse::SignalTwice) => {
                 write!(
                     f,

@@ -11,8 +11,8 @@ mod lower;
 
 pub use analysis::{AnalysisError, AnalysisResult, Rdna4AnalysisConfig, analyze};
 pub use eval::{
-    ArrayDef, ArrayKind, BarrierMisuse, EvalError, LdsLaneAccess, LdsRace, OutputType, Terminal,
-    WaveId, WorkgroupLaunch,
+    ArrayDef, ArrayKind, BarrierMisuse, Element, EvalError, LdsLaneAccess, LdsRace, OutputType,
+    Terminal, WaveId, WorkgroupLaunch,
 };
 pub use ir::{
     BinOp, BranchCondition, BufferAddress, BufferImmOffset, CmpOp, DsLoadDst, DsStoreData,

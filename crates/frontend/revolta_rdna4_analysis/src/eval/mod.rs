@@ -12,10 +12,11 @@ mod lds;
 mod record;
 mod scalar;
 mod wave;
+mod word;
 mod word_select;
 
 pub use crate::error::{BarrierMisuse, EvalError};
-pub use global::{ArrayDef, ArrayKind, OutputType};
+pub use global::{ArrayDef, ArrayKind, Element, OutputType};
 pub(crate) use interp::Interpreter;
 pub use interp::Terminal;
 pub use launch::WorkgroupLaunch;

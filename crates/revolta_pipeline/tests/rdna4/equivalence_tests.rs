@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use revolta_equivalence::check::EquivCheckOptions;
 use revolta_pipeline::{CanonicalCheckError, CanonicalCoverage, check_equivalence};
 use revolta_rdna4_analysis::OutputType::F32;
-use revolta_rdna4_analysis::{ArrayDef, ArrayKind};
+use revolta_rdna4_analysis::{ArrayDef, ArrayKind, Element};
 
 use crate::common;
 
@@ -96,6 +96,7 @@ fn check_softmax(workitems: u32, dims: [u64; 2]) -> Result<CanonicalCoverage, Ca
         base,
         len: u64::from(workitems),
         kind,
+        element: Element::Word,
     });
     let kernarg = [A_BASE, B_BASE].map(u64::to_le_bytes).concat();
     let actual = check_rdna4(

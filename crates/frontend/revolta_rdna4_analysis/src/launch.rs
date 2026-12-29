@@ -7,25 +7,26 @@
 //!   "block": 64,
 //!   "grid": [2, 1, 1],
 //!   "arrays": [
-//!     {"name": "a",   "kind": "in",  "dtype": "f32", "shape": [64]},
-//!     {"name": "out", "kind": "out", "dtype": "f32", "shape": [64]}
+//!     {"name": "a",   "kind": "in",  "dtype": "f32",  "shape": [64]},
+//!     {"name": "out", "kind": "out", "dtype": "bf16", "shape": [64]}
 //!   ],
 //!   "params": [{"ptr": "a"}, {"ptr": "out"}, {"name": "n", "int": 64}]
 //! }
 //! ```
 //!
 //! Only `block`, the workgroup, is required; workgroup (0, 0, 0) of `grid` is analyzed. An
-//! array is `in` or `out`, its elements 32-bit words, laid out as `revolta_common::launch`
-//! says; every output word is read as an f32. The parameters fill the argument buffer at
-//! `0x1000` as clang lays out kernel arguments, each at the next offset aligned to its size: a
-//! 64-bit array base (`ptr`), a 32-bit integer (`int`) or an f32 (`float`).
+//! array is `in` or `out`, its elements 32-bit words or bf16 pairs by its `dtype`'s width,
+//! laid out as `revolta_common::launch` says; every output word is read as an f32. The
+//! parameters fill the argument buffer at `0x1000` as clang lays out kernel arguments, each at
+//! the next offset aligned to its size: a 64-bit array base (`ptr`), a 32-bit integer (`int`)
+//! or an f32 (`float`).
 
 use revolta_common::launch::{self, ArrayKind as LaunchKind, Dims, ParamValue, PlacedArray};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
 use crate::analysis::Rdna4AnalysisConfig;
-use crate::eval::{ArrayDef, ArrayKind, OutputType, WorkgroupLaunch};
+use crate::eval::{ArrayDef, ArrayKind, Element, OutputType, WorkgroupLaunch};
 
 /// Where the kernel argument buffer sits: below the first array a launch file lays out.
 const KERNARG_ADDRESS: u64 = 0x1000;
@@ -94,18 +95,23 @@ fn array(array: PlacedArray) -> Result<ArrayDef, String> {
         }
     };
 
-    if array.elem_width != 4 {
-        return Err(format!(
-            "array '{}' has {}-byte elements; RDNA 4 arrays hold 32-bit words",
-            array.name, array.elem_width
-        ));
-    }
+    let element = match array.elem_width {
+        4 => Element::Word,
+        2 => Element::Bf16,
+        width => {
+            return Err(format!(
+                "array '{}' has {width}-byte elements; RDNA 4 arrays hold 32-bit words or bf16",
+                array.name
+            ));
+        }
+    };
 
     Ok(ArrayDef {
         name: array.name,
         base: array.base,
         len: array.len,
         kind,
+        element,
     })
 }
 
@@ -152,7 +158,7 @@ mod tests {
             r#"{"kernel": "k", "block": 64, "grid": [2],
                 "arrays": [
                     {"name": "a", "kind": "in", "dtype": "f32", "shape": [64]},
-                    {"name": "out", "kind": "out", "dtype": "f32", "shape": [64]}
+                    {"name": "out", "kind": "out", "dtype": "bf16", "shape": [64]}
                 ],
                 "params": [{"ptr": "a"}, {"int": 64}, {"ptr": "out"}, {"float": 0.5}]}"#,
         )
@@ -161,6 +167,7 @@ mod tests {
         assert_eq!(config.launch.workgroup_size, (64, 1, 1));
         assert_eq!(config.launch.grid_size, (2, 1, 1));
         assert_eq!(config.arrays[1].kind, ArrayKind::Output(OutputType::F32));
+        assert_eq!(config.arrays[1].element, Element::Bf16);
 
         let mut expected = config.arrays[0].base.to_le_bytes().to_vec();
         expected.extend(64i32.to_le_bytes());

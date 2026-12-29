@@ -4,6 +4,7 @@
 use crate::ir::{BufferAddress, ScalarSrc, Sgpr, Vgpr};
 
 use super::wave::WaveId;
+use super::word::Word;
 use super::{EvalError, Interpreter};
 
 /// The fields of a buffer resource that an untyped raw access uses: the 48-bit base address
@@ -99,7 +100,7 @@ impl Interpreter<'_> {
     ) -> Result<(), EvalError> {
         let value = match self.buffer_range(wave, lane, address)? {
             BufferRange::Inside(start) => self.global.load_dword(start, &mut self.arena)?,
-            BufferRange::Outside => self.arena.int(0),
+            BufferRange::Outside => Word::Value(self.arena.int(0)),
         };
         self.waves[wave]
             .registers

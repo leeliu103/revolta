@@ -461,7 +461,7 @@ impl<'a> Interpreter<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::eval::{ArrayKind, BarrierMisuse, OutputType};
+    use crate::eval::{ArrayKind, BarrierMisuse, Element, OutputType};
     use crate::frontend::parse::parse_kernel;
     use crate::ir::{ScalarLoadDst, Sgpr, Vgpr};
     use crate::lower::lower_kernel;
@@ -486,6 +486,7 @@ mod tests {
             base,
             len,
             kind,
+            element: Element::Word,
         };
         [
             array("in", 0x2000, ArrayKind::Input),
@@ -527,8 +528,13 @@ mod tests {
 
     /// Run the kernel on arrays of `len` elements: how it ended, and the elements of `out`.
     fn run_kernel(source: &str, len: u64) -> (Terminal, Vec<(u64, String)>) {
+        run_on(source, &arrays(len))
+    }
+
+    /// Run the kernel on `arrays`: how it ended, and the elements of the first output.
+    fn run_on(source: &str, arrays: &[ArrayDef]) -> (Terminal, Vec<(u64, String)>) {
         let kernel = lower(source);
-        let mut interp = interpreter(&kernel, &arrays(len));
+        let mut interp = interpreter(&kernel, arrays);
         let terminal = interp.run(&kernel);
 
         let outputs = interp.global.outputs(&interp.arena);
@@ -544,6 +550,37 @@ mod tests {
 
         assert_eq!(terminal, Terminal::Completed);
         assert_eq!(elements, expected);
+    }
+
+    #[test]
+    fn copies_a_bf16_array_two_elements_to_a_word() {
+        let bf16 = arrays(128).map(|array| ArrayDef {
+            element: Element::Bf16,
+            ..array
+        });
+        let (terminal, elements) = run_on(COPY, &bf16);
+        let expected: Vec<_> = (0..128).map(|i| (i, format!("in[{i}]"))).collect();
+
+        assert_eq!(terminal, Terminal::Completed);
+        assert_eq!(elements, expected);
+
+        // Neither an instruction that reads a whole word nor a scalar load reads two halves.
+        let store = "global_store_b32 v0, v1, s[2:3]";
+        let aborted = |line: &str, error| {
+            let terminal = Terminal::Aborted {
+                wave: WaveId(0),
+                pc: InstrId(5),
+                error,
+            };
+            assert_eq!(run_on(&COPY.replace(store, line), &bf16).0, terminal);
+        };
+        let halves = EvalError::Bf16Halves {
+            lane: 0,
+            reg: Vgpr(1),
+        };
+        aborted("v_add_f32_e32 v1, v1, v1", halves);
+        let unread = EvalError::GlobalRead { address: 0x2000 };
+        aborted("s_load_b32 s4, s[0:1], 0x0", unread);
     }
 
     #[test]

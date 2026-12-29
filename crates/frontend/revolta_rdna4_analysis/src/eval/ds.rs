@@ -11,6 +11,7 @@ use crate::ir::{DsLoadDst, DsStoreData, InstrId, LoweredInstr, Vgpr};
 
 use super::lds::{LdsLaneAccess, LdsRace};
 use super::wave::{DsInFlight, LANES, WaveId};
+use super::word::Word;
 use super::{EvalError, Interpreter};
 
 impl Interpreter<'_> {
@@ -75,8 +76,9 @@ impl Interpreter<'_> {
         for lane in 0..LANES {
             let start_address = self.lds_address(wave, lane, address_reg, u32::from(offset))?;
             let loaded_values = self.lds.read(start_address, word_count)?;
+            let loaded_words: Vec<Word> = loaded_values.into_iter().map(Word::Value).collect();
             let registers = &mut self.waves[wave].registers;
-            registers.start_vector_load(lane, destination_regs, &loaded_values)?;
+            registers.start_vector_load(lane, destination_regs, &loaded_words)?;
         }
         Ok(())
     }
@@ -103,7 +105,7 @@ impl Interpreter<'_> {
         }
 
         for (lane, value) in values {
-            registers.start_vector_load(lane, &[dst], &[value])?;
+            registers.start_vector_load(lane, &[dst], &[Word::Value(value)])?;
         }
         Ok(())
     }

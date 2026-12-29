@@ -12,7 +12,7 @@ use revolta_graph::GraphConclusion;
 use revolta_graph::{GenerationCounter, Space, SyncObjectKind};
 use revolta_rdna4_analysis::ArrayKind::{Input, Output};
 use revolta_rdna4_analysis::OutputType::F32;
-use revolta_rdna4_analysis::{ArrayDef, ArrayKind};
+use revolta_rdna4_analysis::{ArrayDef, ArrayKind, Element};
 
 use common::Side;
 use common::rdna4::{Rdna4Checked, check_rdna4, rdna4_fixture};
@@ -25,6 +25,7 @@ fn run_lds_sync(kernel: &str) -> Rdna4Checked {
             base,
             len: 128,
             kind,
+            element: Element::Word,
         },
     );
     let kernarg: Vec<u8> = arrays.iter().flat_map(|a| a.base.to_le_bytes()).collect();
