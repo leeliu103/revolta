@@ -10,7 +10,9 @@ use common::rdna4::{
 use revolta_rdna4_analysis::OutputType::{F32, U32};
 use revolta_rdna4_analysis::frontend::ast::Operand;
 use revolta_rdna4_analysis::frontend::parse::parse_kernel;
-use revolta_rdna4_analysis::{ArrayKind, Terminal, WorkgroupLaunch};
+use revolta_rdna4_analysis::{
+    ArrayKind, EvalError, InstrId, Terminal, Vgpr, WaveId, WorkgroupLaunch,
+};
 
 // Test nonzero X/Y/Z coordinates in every lane. `workgroup_y` does not enable Z, so LLVM
 // stores all of ttmp7 as its Y: Y plus 65536 Z on gfx1201, here 3 + 65536 * 5.
@@ -402,7 +404,8 @@ fn the_scalar_alu_ops_kernel_writes_its_expected_outputs() {
     );
 }
 
-// Test that dscnt 1 completes every DS instruction in flight but the last, writes included.
+// Test that dscnt 1 completes every DS instruction in flight but the last, writes included, and
+// that it does not count a scalar load in flight: the read issued after one stays pending.
 #[test]
 fn a_partial_ds_wait_completes_all_but_the_last_instructions() {
     let arrays = [
@@ -411,4 +414,17 @@ fn a_partial_ds_wait_completes_all_but_the_last_instructions() {
     ];
     let kernarg: Vec<u8> = arrays.iter().flat_map(|a| a.base.to_le_bytes()).collect();
     common::rdna4::check_run_kernel("success/lgkm_wait", "partial_wait", 64, &kernarg, &arrays);
+
+    let expected = Terminal::Aborted {
+        wave: WaveId(0),
+        pc: InstrId(9),
+        error: EvalError::PendingVgpr {
+            lane: 0,
+            reg: Vgpr(3),
+        },
+    };
+    let kernel = "partial_wait_with_scalar_load";
+    common::rdna4::check_rejected_kernel("success/lgkm_wait", kernel, &arrays, |result| {
+        result.as_ref().is_ok_and(|run| run.terminal == expected)
+    });
 }
