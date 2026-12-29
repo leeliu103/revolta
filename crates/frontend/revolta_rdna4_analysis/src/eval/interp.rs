@@ -460,7 +460,7 @@ impl<'a> Interpreter<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::eval::{ArrayKind, OutputType};
+    use crate::eval::{ArrayKind, BarrierMisuse, OutputType};
     use crate::frontend::parse::parse_kernel;
     use crate::ir::{ScalarLoadDst, Sgpr, Vgpr};
     use crate::lower::lower_kernel;
@@ -1069,42 +1069,104 @@ mod tests {
         assert_eq!(vgpr(&interp, 31, 2), Err(pending));
     }
 
+    /// Run the copy kernel on 256 bytes of LDS with `lines` in front of its store, `v2` holding
+    /// the address 128 bytes on: how it ended, element 0 of `out`, and the graph's conclusion.
+    fn run_exchange(lines: &[&str]) -> (Terminal, String, revolta_graph::GraphConclusion) {
+        let store = "global_store_b32 v0, v1, s[2:3]";
+        let lines = [&["v_xor_b32_e32 v2, 128, v0"], lines, &[store]].concat();
+        let source = COPY
+            .replace("group_segment_fixed_size 0", "group_segment_fixed_size 256")
+            .replace(store, &lines.join("\n\t"));
+        let kernel = lower(&source);
+        let mut interp = interpreter(&kernel, &arrays(64));
+        let terminal = interp.run(&kernel);
+
+        let (graph, outputs) = interp.finish(revolta_graph::Terminal::Completed);
+        let first = outputs.arena.display_expr(outputs.outputs[0].1[0].1);
+        let conclusion = revolta_graph::check_graph(&graph).conclusion();
+        (terminal, first, conclusion)
+    }
+
     #[test]
     fn waves_exchange_lds_words_across_the_barrier() {
-        let store = "global_store_b32 v0, v1, s[2:3]";
-        let exchange = |wait: &str| {
-            let lines = [
-                "v_xor_b32_e32 v2, 128, v0",
-                "ds_store_b32 v0, v1",
-                wait,
-                "s_barrier_signal -1",
-                "s_barrier_wait -1",
-                "ds_load_b32 v1, v2",
-                "s_wait_dscnt 0x0",
-                store,
-            ];
-            let source = COPY
-                .replace("group_segment_fixed_size 0", "group_segment_fixed_size 256")
-                .replace(store, &lines.join("\n\t"));
-            let kernel = lower(&source);
-            let mut interp = interpreter(&kernel, &arrays(64));
-            let terminal = interp.run(&kernel);
-
-            let (graph, outputs) = interp.finish(revolta_graph::Terminal::Completed);
-            let first = outputs.arena.display_expr(outputs.outputs[0].1[0].1);
-            let conclusion = revolta_graph::check_graph(&graph).conclusion();
-            (terminal, first, conclusion)
-        };
+        let (store, load, done) = (
+            "ds_store_b32 v0, v1",
+            "ds_load_b32 v1, v2",
+            "s_wait_dscnt 0x0",
+        );
+        let (signal, wait) = ("s_barrier_signal -1", "s_barrier_wait -1");
 
         // Work-item 0 reads the word work-item 32 wrote, 128 bytes on.
         let verified = revolta_graph::GraphConclusion::Verified;
-        let read = (Terminal::Completed, "in[32]".to_owned());
-        assert_eq!(exchange("s_wait_dscnt 0x0"), (read.0, read.1, verified));
+        let read = (Terminal::Completed, "in[32]".to_owned(), verified);
+        assert_eq!(run_exchange(&[store, done, signal, wait, load, done]), read);
+        // The wave runs on between its signal and its wait.
+        let between = "v_mov_b32_e32 v3, v0";
+        let apart = [store, done, signal, between, wait, load, done];
+        assert_eq!(run_exchange(&apart), read);
 
-        // A store still in flight at the barrier races the other wave's load.
-        let (terminal, _, conclusion) = exchange("s_delay_alu instid0(VALU_DEP_1)");
+        // A store still in flight at the signal races the other wave's load, also when it
+        // completes in front of the wait.
         let rejected = revolta_graph::GraphConclusion::Rejected;
-        assert_eq!((terminal, conclusion), (Terminal::Completed, rejected));
+        let in_flight = [
+            vec![store, signal, wait, load, done],
+            vec![store, signal, done, wait, load, done],
+            vec![signal, store, done, wait, load, done],
+        ];
+        for lines in in_flight {
+            let (terminal, _, conclusion) = run_exchange(&lines);
+            assert_eq!((terminal, conclusion), (Terminal::Completed, rejected));
+        }
+    }
+
+    #[test]
+    fn a_round_waits_for_the_signal_that_ended_the_round_before() {
+        let lines = [
+            "s_mov_b32 s4, 2",
+            "s_barrier_signal -1",
+            ".Lround:",
+            "s_add_co_i32 s4, s4, -1",
+            "s_barrier_wait -1",
+            "ds_store_b32 v0, v1",
+            "s_wait_dscnt 0x0",
+            "s_barrier_signal -1",
+            "s_barrier_wait -1",
+            "ds_load_b32 v1, v2",
+            "s_wait_dscnt 0x0",
+            "s_cmp_lg_u32 s4, 0",
+            "s_barrier_signal -1",
+            "s_cbranch_scc1 .Lround",
+        ];
+
+        // Two rounds hand each element to the other wave and back. No wave waits for the
+        // signal that ends the last round.
+        let verified = revolta_graph::GraphConclusion::Verified;
+        let back = (Terminal::Completed, "in[0]".to_owned(), verified);
+        assert_eq!(run_exchange(&lines), back);
+    }
+
+    /// How the copy kernel ends with `lines` in front of its `s_endpgm`.
+    fn end_with(lines: &[&str]) -> Terminal {
+        let lines = [lines, &["s_endpgm"]].concat();
+        run_kernel(&COPY.replace("s_endpgm", &lines.join("\n\t")), 64).0
+    }
+
+    #[test]
+    fn rejects_a_wave_that_does_not_signal_once_and_then_wait() {
+        let (signal, wait) = ("s_barrier_signal -1", "s_barrier_wait -1");
+        let aborted = |wave, pc, misuse| Terminal::Aborted {
+            wave: WaveId(wave),
+            pc: InstrId(pc),
+            error: EvalError::BarrierMisuse(misuse),
+        };
+
+        let twice = aborted(0, 7, BarrierMisuse::SignalTwice);
+        assert_eq!(end_with(&[signal, signal, wait]), twice);
+        let unsignaled = aborted(0, 6, BarrierMisuse::WaitWithoutSignal);
+        assert_eq!(end_with(&[wait]), unsignaled);
+        // The second wave passes its first wait once both signaled.
+        let again = aborted(1, 8, BarrierMisuse::WaitWithoutSignal);
+        assert_eq!(end_with(&[signal, wait, wait]), again);
     }
 
     #[test]

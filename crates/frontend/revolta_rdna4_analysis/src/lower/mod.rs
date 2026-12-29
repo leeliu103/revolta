@@ -64,40 +64,12 @@ pub fn lower_kernel(kernel: &Kernel) -> Result<LoweredKernel, LowerError> {
             })
         })
         .collect::<Result<Vec<_>, _>>()?;
-    if let Some(index) = unpaired_barrier_half(&instructions, &kernel.labels) {
-        return Err(LowerError::Instruction {
-            index,
-            opcode: kernel.instructions[index].opcode.clone(),
-            reason: "expected s_barrier_signal directly followed by s_barrier_wait",
-        });
-    }
     Ok(LoweredKernel {
         name: kernel.name.clone(),
         target: kernel.target.clone(),
         instructions: IdVec::from_vec(instructions),
         descriptor: kernel.descriptor.clone(),
     })
-}
-
-/// RDNA 4 writes the workgroup barrier as two instructions. Only a signal directly followed by
-/// its wait is modeled, as one barrier: the index of a half without the other, if any. A label
-/// between the two parts them, as a branch to it reaches the wait without the signal.
-fn unpaired_barrier_half(
-    instructions: &[LoweredInstr],
-    labels: &BTreeMap<String, usize>,
-) -> Option<usize> {
-    let is = |index: usize, half: LoweredInstr| instructions.get(index) == Some(&half);
-    let labeled = |index: usize| labels.values().any(|target| *target == index);
-    instructions
-        .iter()
-        .enumerate()
-        .position(|(index, instruction)| match instruction {
-            LoweredInstr::BarrierSignal => !is(index + 1, LoweredInstr::BarrierWait),
-            LoweredInstr::BarrierWait => {
-                index == 0 || !is(index - 1, LoweredInstr::BarrierSignal) || labeled(index)
-            }
-            _ => false,
-        })
 }
 
 /// Whether an `.amdgcn_target` names gfx1201, with any target features. Clang leaves the
@@ -1398,30 +1370,20 @@ mod tests {
     }
 
     #[test]
-    fn lowers_the_barrier_only_as_a_signal_directly_followed_by_its_wait() {
+    fn lowers_the_two_instructions_of_the_workgroup_barrier() {
         let with = |lines: &str| COPY.replace("v_lshlrev_b32_e32 v0, 2, v0", lines);
         let error = |lines: &str| instruction_error(&with(lines));
 
-        let kernel = lower(&with("s_barrier_signal -1\n\ts_barrier_wait -1")).unwrap();
-        let pair = [BarrierSignal, BarrierWait];
-        assert_eq!(kernel.instructions.as_slice()[1..3], pair);
-
-        let unpaired = "expected s_barrier_signal directly followed by s_barrier_wait";
-        let signal = |reason| (1, "s_barrier_signal".to_string(), reason);
-        assert_eq!(error("s_barrier_signal -1"), signal(unpaired));
+        // The wave runs on between its signal and its wait.
         let apart = "s_barrier_signal -1\n\ts_clause 0x0\n\ts_barrier_wait -1";
-        assert_eq!(error(apart), signal(unpaired));
-        assert_eq!(
-            error("s_barrier_wait -1"),
-            (1, "s_barrier_wait".into(), unpaired)
-        );
-
-        let parted = "s_barrier_signal -1\n.Lwait:\n\ts_barrier_wait -1";
-        assert_eq!(error(parted), (2, "s_barrier_wait".into(), unpaired));
+        let kernel = lower(&with(apart)).unwrap();
+        let expected = [BarrierSignal, Clause, BarrierWait];
+        assert_eq!(kernel.instructions.as_slice()[1..4], expected);
 
         // A named barrier, and gfx950's one-instruction barrier.
         let named = "s_barrier_signal 1\n\ts_barrier_wait 1";
-        assert_eq!(error(named), signal("expected the workgroup barrier, -1"));
+        let workgroup = "expected the workgroup barrier, -1";
+        assert_eq!(error(named), (1, "s_barrier_signal".into(), workgroup));
         assert_eq!(
             error("s_barrier"),
             (1, "s_barrier".into(), "unsupported instruction")

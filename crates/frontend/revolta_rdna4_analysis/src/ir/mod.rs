@@ -679,8 +679,7 @@ pub enum LoweredInstr {
         dscnt: Option<u8>,
         kmcnt: Option<u8>,
     },
-    /// `s_barrier_signal -1`: the wave arrives at the workgroup barrier and runs on. Lowering
-    /// requires `BarrierWait` directly behind it.
+    /// `s_barrier_signal -1`: the wave arrives at the workgroup barrier and runs on.
     BarrierSignal,
     /// `s_barrier_wait -1`: waits until every wave of the workgroup that has not exited signaled
     /// the barrier since this wave's own signal.
