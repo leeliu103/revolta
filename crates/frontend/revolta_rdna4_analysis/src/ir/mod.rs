@@ -679,11 +679,11 @@ pub enum LoweredInstr {
         dscnt: Option<u8>,
         kmcnt: Option<u8>,
     },
-    /// `s_barrier_signal -1`, the first half of the workgroup barrier. Lowering requires
-    /// `BarrierWait` directly behind it, where the barrier takes effect.
+    /// `s_barrier_signal -1`: the wave arrives at the workgroup barrier and runs on. Lowering
+    /// requires `BarrierWait` directly behind it.
     BarrierSignal,
-    /// `s_barrier_wait -1` behind its signal: waits until every wave of the workgroup that has
-    /// not exited reaches the barrier.
+    /// `s_barrier_wait -1`: waits until every wave of the workgroup that has not exited signaled
+    /// the barrier since this wave's own signal.
     BarrierWait,
     /// `s_clause` groups the memory instructions behind it for the hardware; the grouping
     /// changes no modeled state.

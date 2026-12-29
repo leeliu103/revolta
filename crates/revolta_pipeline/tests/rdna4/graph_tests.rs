@@ -1,8 +1,8 @@
 //! RDNA 4 kernels' event graphs through the graph branch. Each wave is a graph thread; each DS
 //! instruction is an async operation that branches off its wave at issue and joins it at the
-//! wait on `dscnt` that completes it; each barrier gathers the waves into a generation and
-//! scatters them from it. Race-free kernels must conclude `Verified`, and racy ones must fail
-//! the memory-conflict check with the expected pair of waves.
+//! wait on `dscnt` that completes it; each barrier phase gathers the waves' signals into a
+//! generation that their waits resume from. Race-free kernels must conclude `Verified`, and
+//! racy ones must fail the memory-conflict check with the expected pair of waves.
 
 use crate::common;
 
@@ -50,7 +50,7 @@ fn the_workgroup_barrier_reuses_a_counter_and_wave_waits_do_not() {
     let barrier = graph
         .objects()
         .values()
-        .find(|object| matches!(object.kind, SyncObjectKind::NamedBarrier { .. }))
+        .find(|object| matches!(object.kind, SyncObjectKind::PhasedBarrier { .. }))
         .expect("a workgroup barrier");
     assert_eq!(barrier.counter, GenerationCounter::Reusable);
 

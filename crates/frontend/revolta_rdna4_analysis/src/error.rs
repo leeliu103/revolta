@@ -5,6 +5,16 @@ use std::fmt;
 use crate::eval::LdsRace;
 use crate::ir::{Sgpr, Vgpr};
 
+/// A use of the workgroup barrier outside "each wave signals once, then waits" (RDNA 4 guide
+/// 5.6), which the model does not follow.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BarrierMisuse {
+    /// A second `s_barrier_signal` with no `s_barrier_wait` since the first.
+    SignalTwice,
+    /// An `s_barrier_wait` with no `s_barrier_signal` since the wave's last wait.
+    WaitWithoutSignal,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum EvalError {
     UninitializedSgpr(Sgpr),
@@ -31,6 +41,7 @@ pub enum EvalError {
     GlobalWrite { address: u64 },
     InvalidFloatOutput { address: u64 },
     InvalidIntegerOutput { address: u64 },
+    BarrierMisuse(BarrierMisuse),
     UnsupportedInstruction,
     MissingEndPgm,
     Launch { message: String },
@@ -146,6 +157,18 @@ impl fmt::Display for EvalError {
                 write!(
                     f,
                     "u32 output at {address:#x} must be a concrete 32-bit word"
+                )
+            }
+            Self::BarrierMisuse(BarrierMisuse::SignalTwice) => {
+                write!(
+                    f,
+                    "s_barrier_signal signals again before the wave waited for its previous signal"
+                )
+            }
+            Self::BarrierMisuse(BarrierMisuse::WaitWithoutSignal) => {
+                write!(
+                    f,
+                    "s_barrier_wait has no preceding s_barrier_signal of its wave to wait for"
                 )
             }
             Self::UnsupportedInstruction => write!(f, "unsupported instruction"),

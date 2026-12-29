@@ -1,6 +1,7 @@
 //! Symbolic execution of RDNA 4 instructions.
 
 mod arithm;
+mod barrier;
 mod buffer;
 mod declarations;
 mod ds;
@@ -13,7 +14,7 @@ mod scalar;
 mod wave;
 mod word_select;
 
-pub use crate::error::EvalError;
+pub use crate::error::{BarrierMisuse, EvalError};
 pub use global::{ArrayDef, ArrayKind, OutputType};
 pub(crate) use interp::Interpreter;
 pub use interp::Terminal;

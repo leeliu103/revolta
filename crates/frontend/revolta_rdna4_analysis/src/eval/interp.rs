@@ -14,10 +14,12 @@ use super::arithm::{
     evaluate_bin_op, evaluate_cmp, evaluate_cmp_e64, evaluate_cndmask, evaluate_cndmask_e64,
     evaluate_dual_half, evaluate_fmac, evaluate_ldexp_f32, evaluate_ternary_op, evaluate_unary_op,
 };
+use super::barrier::Barrier;
 use super::declarations::declare_orders;
 use super::global::{ArrayDef, GlobalMemory};
 use super::launch::{WorkgroupLaunch, initialize_waves};
 use super::lds::Lds;
+use super::record::BarrierRecord;
 use super::scalar::KernargBuffer;
 use super::wave::{LANES, Status, WaveId, WaveRegisters, WaveState, concrete_word};
 
@@ -29,7 +31,9 @@ pub(crate) struct Interpreter<'a> {
     pub(super) global: GlobalMemory,
     pub(super) lds: Lds,
     pub(super) waves: IdVec<WaveId, WaveState>,
+    pub(super) barrier: Barrier,
     pub(super) graph: GraphBuilder,
+    pub(super) barrier_record: Option<BarrierRecord>,
 }
 
 /// How the execution of the selected workgroup ended.
@@ -81,7 +85,9 @@ impl<'a> Interpreter<'a> {
             global,
             lds: Lds::new(lds_size),
             waves,
+            barrier: Barrier::default(),
             graph,
+            barrier_record: None,
         })
     }
 
@@ -94,32 +100,10 @@ impl<'a> Interpreter<'a> {
                 if let Err(error) = self.step(wave, kernel) {
                     return Terminal::Aborted { wave, pc, error };
                 }
-            } else if !self.release_barrier() {
+            } else if !self.fire_barrier() {
                 return Terminal::Completed;
             }
         }
-    }
-
-    /// Once every wave that has not exited waits at the barrier, make them ready; whether any
-    /// wave was released.
-    fn release_barrier(&mut self) -> bool {
-        let at_barrier = |state: &WaveState| state.status == Status::AtBarrier;
-        let exited = |state: &WaveState| state.status == Status::Exited;
-        let arrived = |state: &WaveState| at_barrier(state) || exited(state);
-
-        let all_arrived = self.waves.values().all(arrived);
-        let any_waiting = self.waves.values().any(at_barrier);
-        if !all_arrived || !any_waiting {
-            return false;
-        }
-
-        self.record_barrier_release();
-        for state in self.waves.values_mut() {
-            if at_barrier(state) {
-                state.status = Status::Ready;
-            }
-        }
-        true
     }
 
     fn next_ready(&self) -> Option<WaveId> {
@@ -146,9 +130,11 @@ impl<'a> Interpreter<'a> {
                 self.waves[wave].status = Status::Exited;
                 return Ok(());
             }
+            LoweredInstr::BarrierSignal => self.barrier_signal(wave, pc)?,
             LoweredInstr::BarrierWait => {
-                self.record_barrier_arrival(wave, pc);
-                self.waves[wave].status = Status::AtBarrier;
+                if !self.barrier_wait(wave, pc)? {
+                    return Ok(()); // pc advances when the phase completes
+                }
             }
             LoweredInstr::CondBranch { condition, target } => {
                 if self.branch_taken(wave, *condition)? {
@@ -166,7 +152,6 @@ impl<'a> Interpreter<'a> {
             | LoweredInstr::ReadFirstLane { .. }
             | LoweredInstr::GlobalInv
             | LoweredInstr::WaitCnt { .. }
-            | LoweredInstr::BarrierSignal
             | LoweredInstr::Clause
             | LoweredInstr::DelayAlu
             | LoweredInstr::WaitAlu
