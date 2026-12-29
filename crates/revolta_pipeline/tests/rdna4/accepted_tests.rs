@@ -483,3 +483,13 @@ fn the_compare_ops_kernel_writes_its_expected_outputs() {
         ],
     );
 }
+
+// Test every 64-bit integer comparison in its e32 and e64 encodings across lanes whose values
+// are below, equal to and above zero.
+#[test]
+fn the_compare64_ops_kernel_writes_its_expected_outputs() {
+    common::rdna4::check_run(
+        "success/compare64_ops",
+        &[array_of("out", 0x10000, 64 * 32, ArrayKind::Output(U32))],
+    );
+}
