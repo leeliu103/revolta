@@ -379,3 +379,25 @@ fn scalar_ops_handles_boundary_arguments() {
         assert_scalar_rows(run_scalar_ops(signed, words, count), expected);
     }
 }
+
+// Test the scalar ALU results and the SCC each one leaves, every scalar comparison in both
+// operand orders, bit comparisons, branches on VCC and EXEC, and 64-bit literal sources.
+#[test]
+fn the_scalar_alu_ops_kernel_writes_its_expected_outputs() {
+    let out = 0x10000_u64;
+    let mut kernarg = out.to_le_bytes().to_vec();
+    // Two operands whose signed and unsigned orders differ, then two shift counts and bit indices.
+    for value in [0xf0f0_f00f_u32, 0x1234_5678, 36, 32] {
+        kernarg.extend(value.to_le_bytes());
+    }
+    for value in [0xf0f0_f0f0_0000_ffff_u64, 0x0ff0_0ff0_1234_5678] {
+        kernarg.extend(value.to_le_bytes());
+    }
+    common::rdna4::check_run_kernel(
+        "success/scalar_alu_ops",
+        "scalar_alu_ops",
+        64,
+        &kernarg,
+        &[array_of("out", out, 64 * 128, ArrayKind::Output(U32))],
+    );
+}
