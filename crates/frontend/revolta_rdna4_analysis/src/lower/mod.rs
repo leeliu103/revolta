@@ -288,12 +288,26 @@ fn lower_instruction(
         ("v_cmp_lg_f32_e32", operands) => lower_cmp(ir::CmpOp::LgF32, operands),
         ("v_cmp_gt_f32_e32", operands) => lower_cmp(ir::CmpOp::GtF32, operands),
         ("v_cmp_ge_f32_e32", operands) => lower_cmp(ir::CmpOp::GeF32, operands),
+        // Over Revolta's NaN-free reals, each negated comparison equals the opposite ordered one.
+        ("v_cmp_nge_f32_e32", operands) => lower_cmp(ir::CmpOp::LtF32, operands),
+        ("v_cmp_nlg_f32_e32", operands) => lower_cmp(ir::CmpOp::EqF32, operands),
+        ("v_cmp_ngt_f32_e32", operands) => lower_cmp(ir::CmpOp::LeF32, operands),
+        ("v_cmp_nle_f32_e32", operands) => lower_cmp(ir::CmpOp::GtF32, operands),
+        ("v_cmp_neq_f32_e32", operands) => lower_cmp(ir::CmpOp::LgF32, operands),
+        ("v_cmp_nlt_f32_e32", operands) => lower_cmp(ir::CmpOp::GeF32, operands),
         ("v_cmp_lt_f32_e64", operands) => lower_cmp_e64(ir::CmpOp::LtF32, operands),
         ("v_cmp_eq_f32_e64", operands) => lower_cmp_e64(ir::CmpOp::EqF32, operands),
         ("v_cmp_le_f32_e64", operands) => lower_cmp_e64(ir::CmpOp::LeF32, operands),
         ("v_cmp_gt_f32_e64", operands) => lower_cmp_e64(ir::CmpOp::GtF32, operands),
         ("v_cmp_lg_f32_e64", operands) => lower_cmp_e64(ir::CmpOp::LgF32, operands),
         ("v_cmp_ge_f32_e64", operands) => lower_cmp_e64(ir::CmpOp::GeF32, operands),
+        // Over Revolta's NaN-free reals, each negated comparison equals the opposite ordered one.
+        ("v_cmp_nge_f32_e64", operands) => lower_cmp_e64(ir::CmpOp::LtF32, operands),
+        ("v_cmp_nlg_f32_e64", operands) => lower_cmp_e64(ir::CmpOp::EqF32, operands),
+        ("v_cmp_ngt_f32_e64", operands) => lower_cmp_e64(ir::CmpOp::LeF32, operands),
+        ("v_cmp_nle_f32_e64", operands) => lower_cmp_e64(ir::CmpOp::GtF32, operands),
+        ("v_cmp_neq_f32_e64", operands) => lower_cmp_e64(ir::CmpOp::LgF32, operands),
+        ("v_cmp_nlt_f32_e64", operands) => lower_cmp_e64(ir::CmpOp::GeF32, operands),
         ("v_cmp_eq_u32_e64", operands) => lower_cmp_e64(ir::CmpOp::EqU32, operands),
         ("v_cmp_ne_u32_e64", operands) => lower_cmp_e64(ir::CmpOp::NeU32, operands),
         ("v_cndmask_b32_e64", [dst, src0, src1, mask]) => Ok(CndMask32E64 {
@@ -1477,6 +1491,13 @@ mod tests {
             ("eq", ir::CmpOp::EqF32),
             ("lg", ir::CmpOp::LgF32),
             ("ge", ir::CmpOp::GeF32),
+            // A negated comparison is the opposite ordered one.
+            ("nge", ir::CmpOp::LtF32),
+            ("nlg", ir::CmpOp::EqF32),
+            ("ngt", ir::CmpOp::LeF32),
+            ("nle", ir::CmpOp::GtF32),
+            ("neq", ir::CmpOp::LgF32),
+            ("nlt", ir::CmpOp::GeF32),
         ];
         for (name, op) in floats {
             let kernel = lower(&with(&format!("v_cmp_{name}_f32_e32 vcc_lo, v2, v1"))).unwrap();
@@ -1522,6 +1543,13 @@ mod tests {
             ("gt", ir::CmpOp::GtF32),
             ("lg", ir::CmpOp::LgF32),
             ("ge", ir::CmpOp::GeF32),
+            // A negated comparison is the opposite ordered one.
+            ("nge", ir::CmpOp::LtF32),
+            ("nlg", ir::CmpOp::EqF32),
+            ("ngt", ir::CmpOp::LeF32),
+            ("nle", ir::CmpOp::GtF32),
+            ("neq", ir::CmpOp::LgF32),
+            ("nlt", ir::CmpOp::GeF32),
         ];
         for (name, op) in floats {
             let kernel = lower(&with(&format!("v_cmp_{name}_f32_e64 s2, v1, 4.0"))).unwrap();
