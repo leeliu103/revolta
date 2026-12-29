@@ -54,6 +54,13 @@ pub enum ScalarSrc64 {
     Const(u64),
 }
 
+/// A 32-bit scalar ALU destination: an SGPR or VCC's low half.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScalarDst {
+    Sgpr(Sgpr),
+    Vcc,
+}
+
 /// A 32-bit scalar ALU operation of two sources over words, with its effect on SCC.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScalarOp32 {
@@ -496,7 +503,7 @@ pub enum LoweredInstr {
         offset: u32,
     },
     MovScalar32 {
-        dst: Sgpr,
+        dst: ScalarDst,
         src: ScalarSrc,
     },
     MovScalar64 {

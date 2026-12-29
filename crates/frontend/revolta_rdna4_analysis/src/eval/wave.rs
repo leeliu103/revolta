@@ -341,6 +341,14 @@ impl WaveRegisters {
         Ok(mask)
     }
 
+    /// Write a 32-bit lane mask to VCC, bit `i` for lane `i`.
+    pub fn write_vcc_mask(&mut self, arena: &mut ExprArena, mask: u32) {
+        for lane in 0..self.vector.len() {
+            let bit = arena.bool_val((mask >> lane) & 1 == 1);
+            self.write_vcc(lane, bit);
+        }
+    }
+
     /// Store one comparison predicate per lane in VCC or an SGPR. An SGPR retains a concrete
     /// mask as an ordinary word, bit `i` for lane `i`.
     pub fn write_lane_mask(

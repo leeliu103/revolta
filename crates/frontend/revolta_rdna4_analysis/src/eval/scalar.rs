@@ -1,8 +1,8 @@
 //! Scalar instructions (memory and waits) for a wave, as another `impl Interpreter`.
 
 use crate::ir::{
-    LoweredInstr, ScalarCmp64Op, ScalarCmpOp, ScalarLoadDst, ScalarOp32, ScalarOp64, ScalarShift64,
-    ScalarSrc, ScalarSrc64, Sgpr,
+    LoweredInstr, ScalarCmp64Op, ScalarCmpOp, ScalarDst, ScalarLoadDst, ScalarOp32, ScalarOp64,
+    ScalarShift64, ScalarSrc, ScalarSrc64, Sgpr,
 };
 
 use super::wave::{WaveId, WaveRegisters};
@@ -57,14 +57,22 @@ impl Interpreter<'_> {
                 ScalarLoadDst::B256(regs) => self.scalar_load(wave, regs, *base, *offset),
                 ScalarLoadDst::B512(regs) => self.scalar_load(wave, regs, *base, *offset),
             },
-            LoweredInstr::MovScalar32 { dst, src } => {
-                let registers = &mut self.waves[wave].registers;
-                let value = match *src {
-                    ScalarSrc::Sgpr(reg) => registers.read_sgpr(reg)?,
-                    ScalarSrc::Const(bits) => self.arena.int(i64::from(bits)),
-                };
-                registers.write_sgpr(*dst, value)
-            }
+            LoweredInstr::MovScalar32 { dst, src } => match *dst {
+                ScalarDst::Sgpr(dst) => {
+                    let registers = &mut self.waves[wave].registers;
+                    let value = match *src {
+                        ScalarSrc::Sgpr(reg) => registers.read_sgpr(reg)?,
+                        ScalarSrc::Const(bits) => self.arena.int(i64::from(bits)),
+                    };
+                    registers.write_sgpr(dst, value)
+                }
+                ScalarDst::Vcc => {
+                    let mask = self.read_scalar_word(wave, *src)?;
+                    let registers = &mut self.waves[wave].registers;
+                    registers.write_vcc_mask(&mut self.arena, mask);
+                    Ok(())
+                }
+            },
             LoweredInstr::MovScalar64 { dst, src } => {
                 let value = self.read_scalar64(wave, *src)?;
                 let registers = &mut self.waves[wave].registers;
@@ -735,6 +743,40 @@ mod tests {
         assert_eq!([8, 9].map(word), [Ok(0xffff_fff0), Ok(u32::MAX)]);
         // The comparison's SCC is still set after the moves.
         assert_eq!(word(10), Ok(1));
+    }
+
+    #[test]
+    fn a_move_into_vcc_gives_each_lane_its_bit_of_the_word() {
+        let lines = [
+            "s_mov_b32 s2, 0x80000005",
+            "s_mov_b32 vcc_lo, s2",
+            "s_mov_b32 vcc_lo, 0",
+            "s_mov_b32 vcc_lo, s9",
+        ];
+        let kernel = lower(&COPY.replace("v_lshlrev_b32_e32 v0, 2, v0", &lines.join("\n\t")));
+        let kernarg = kernarg();
+        let mut interp = interpreter(&kernel, &LAUNCH, &kernarg);
+        let instructions = kernel.instructions.as_slice();
+        for instruction in &instructions[1..=2] {
+            interp.execute_scalar(WAVE, instruction).unwrap();
+        }
+        let registers = &interp.waves[WAVE].registers;
+        let bit = |lane| interp.arena.as_bool(registers.read_vcc(lane).unwrap());
+
+        // Bits 0, 2 and 31 of the word are set.
+        let set = [true, false, true, false, false, true].map(Some);
+        assert_eq!([0, 1, 2, 3, 30, 31].map(bit), set);
+
+        interp.execute_scalar(WAVE, &instructions[3]).unwrap();
+        let registers = &interp.waves[WAVE].registers;
+        assert_eq!(registers.read_vcc_mask(&interp.arena), Ok(0));
+
+        // A lane mask needs a concrete word, and no instruction has written s9.
+        let unwritten = EvalError::UninitializedSgpr(Sgpr(9));
+        assert_eq!(
+            interp.execute_scalar(WAVE, &instructions[4]),
+            Err(unwritten)
+        );
     }
 
     #[test]

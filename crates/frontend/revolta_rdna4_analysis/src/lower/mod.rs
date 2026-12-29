@@ -9,7 +9,7 @@ use crate::frontend::ast::{Instruction, Kernel, Operand, RegFile};
 use crate::ir::{
     self, BranchCondition, BufferAddress, BufferImmOffset, DsLoadDst, DsStoreData, DualHalf,
     GlobalAddress, GlobalLoadDst, GlobalStoreSrc, InstrId, LaneMask, LoweredInstr, LoweredKernel,
-    ScalarCmpOp, ScalarLoadDst, ScalarSrc, ScalarSrc64, Sgpr, Vgpr, Vop3Src,
+    ScalarCmpOp, ScalarDst, ScalarLoadDst, ScalarSrc, ScalarSrc64, Sgpr, Vgpr, Vop3Src,
 };
 
 #[derive(Debug, PartialEq, Eq)]
@@ -166,11 +166,11 @@ fn lower_instruction(
             offset,
         ),
         ("s_movk_i32", [dst, src]) => Ok(MovScalar32 {
-            dst: sgpr(dst).ok_or("expected one destination SGPR")?,
+            dst: ScalarDst::Sgpr(sgpr(dst).ok_or("expected one destination SGPR")?),
             src: ScalarSrc::Const(simm16(src).ok_or("expected a 16-bit integer")?),
         }),
         ("s_mov_b32", [dst, src]) => Ok(MovScalar32 {
-            dst: sgpr(dst).ok_or("expected one destination SGPR")?,
+            dst: scalar_dst(dst)?,
             src: scalar_source(src).ok_or("expected an SGPR or a 32-bit constant source")?,
         }),
         ("s_mov_b64", [dst, src]) => Ok(MovScalar64 {
@@ -820,6 +820,15 @@ fn expect_vcc(operand: &Operand) -> Result<(), &'static str> {
     match operand {
         Operand::VccLo => Ok(()),
         _ => Err("expected vcc_lo"),
+    }
+}
+
+fn scalar_dst(operand: &Operand) -> Result<ScalarDst, &'static str> {
+    match operand {
+        Operand::VccLo => Ok(ScalarDst::Vcc),
+        _ => sgpr(operand)
+            .map(ScalarDst::Sgpr)
+            .ok_or("expected an SGPR or vcc_lo destination"),
     }
 }
 
@@ -1925,7 +1934,8 @@ mod tests {
     fn lowers_the_scalar_moves() {
         let with = |line: &str| COPY.replace("v_lshlrev_b32_e32 v0, 2, v0", line);
         let moved = |line: &str| lower(&with(line)).unwrap().instructions.as_slice()[1].clone();
-        let from = |src| MovScalar32 { dst: Sgpr(6), src };
+        let to = |dst, src| MovScalar32 { dst, src };
+        let from = |src| to(ScalarDst::Sgpr(Sgpr(6)), src);
 
         assert_eq!(moved("s_mov_b32 s6, s2"), from(ScalarSrc::Sgpr(Sgpr(2))));
         let literal = from(ScalarSrc::Const(0x20000));
@@ -1938,6 +1948,15 @@ mod tests {
 
         let wide = instruction_error(&with("s_movk_i32 s6, 0x10000"));
         assert_eq!(wide, (1, "s_movk_i32".into(), "expected a 16-bit integer"));
+
+        // VCC's low half takes a word as its lane mask.
+        let mask = to(ScalarDst::Vcc, ScalarSrc::Const(u32::MAX));
+        assert_eq!(moved("s_mov_b32 vcc_lo, -1"), mask);
+        let mask = to(ScalarDst::Vcc, ScalarSrc::Sgpr(Sgpr(2)));
+        assert_eq!(moved("s_mov_b32 vcc_lo, s2"), mask);
+        let to_vgpr = instruction_error(&with("s_mov_b32 v6, s2"));
+        let destination = "expected an SGPR or vcc_lo destination";
+        assert_eq!(to_vgpr, (1, "s_mov_b32".into(), destination));
 
         let pair = |src| MovScalar64 {
             dst: [Sgpr(6), Sgpr(7)],
