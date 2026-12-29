@@ -861,13 +861,17 @@ fn lower_cmp64(mnemonic: &str, operands: &[Operand]) -> Result<LoweredInstr, &'s
         Encoding::E32 => {
             expect_vcc(dst)?;
             let src1 = vgprs::<2>(src1).ok_or("expected a VGPR second source pair")?;
-            (LaneMask::Vcc, source_words(src0)?, src1.map(Vop3Src::Vgpr))
+            (
+                LaneMask::Vcc,
+                source_words(src0, signedness)?,
+                src1.map(Vop3Src::Vgpr),
+            )
         }
         // An e64 comparison writes VCC or an SGPR, and either source may be a constant.
         Encoding::E64 => (
             lane_mask(dst).ok_or("expected vcc_lo or an SGPR destination")?,
-            source_words(src0)?,
-            source_words(src1)?,
+            source_words(src0, signedness)?,
+            source_words(src1, signedness)?,
         ),
     };
     Ok(LoweredInstr::Cmp64 {
@@ -1116,16 +1120,23 @@ fn pair_words(operand: &Operand) -> Option<[Vop3Src; 2]> {
         .or_else(|| sgprs::<2>(operand).map(|pair| pair.map(Vop3Src::Sgpr)))
 }
 
-/// A constant's two words after sign extension, low first.
+/// A 64-bit constant's two words, low first.
 fn constant_words(value: i64) -> [Vop3Src; 2] {
     [value as u32, (value >> 32) as u32].map(Vop3Src::Inline)
 }
 
-/// A 64-bit source's words: a register pair or an inline integer, which sign-extends.
-fn source_words(operand: &Operand) -> Result<[Vop3Src; 2], &'static str> {
-    match operand {
-        Operand::Imm(value) if (-16..=64).contains(value) => Ok(constant_words(*value)),
-        _ => pair_words(operand).ok_or("expected a register pair or an inline integer constant"),
+/// A 64-bit source's words: a register pair or a constant. An inline integer sign-extends; a
+/// 32-bit literal sign-extends in a signed comparison and zero-extends in an unsigned one
+/// (RDNA 4 ISA §4.1).
+fn source_words(
+    operand: &Operand,
+    signedness: ir::Signedness,
+) -> Result<[Vop3Src; 2], &'static str> {
+    match (operand, word(operand), signedness) {
+        (Operand::Imm(value), ..) if (-16..=64).contains(value) => Ok(constant_words(*value)),
+        (_, Some(bits), ir::Signedness::Signed) => Ok(constant_words(i64::from(bits as i32))),
+        (_, Some(bits), ir::Signedness::Unsigned) => Ok(constant_words(i64::from(bits))),
+        _ => pair_words(operand).ok_or("expected a register pair or a 32-bit constant"),
     }
 }
 
@@ -1691,16 +1702,26 @@ mod tests {
         let scalars = [8, 9].map(|reg| Vop3Src::Sgpr(Sgpr(reg)));
         assert_eq!((dst, src0, src1), (LaneMask::Vcc, vgprs(5), scalars));
 
-        // An inline integer sign-extends, also in an unsigned comparison.
-        let first = |line: &str| match lowered(line) {
-            Cmp64 { src0, .. } => src0,
+        // An inline integer sign-extends; a literal does so only in a signed comparison.
+        let sources = |line: &str| match lowered(line) {
+            Cmp64 { src0, src1, .. } => (src0, src1),
             other => panic!("expected a 64-bit comparison, found {other:?}"),
         };
-        for kind in ["i64", "u64"] {
-            let e32 = format!("v_cmp_lt_{kind}_e32 vcc_lo, -16, v[1:2]");
-            assert_eq!(first(&e32), constant(0xffff_fff0, u32::MAX), "{e32}");
-            let e64 = format!("v_cmp_lt_{kind}_e64 s2, 64, v[1:2]");
-            assert_eq!(first(&e64), constant(64, 0), "{e64}");
+        let widened = [
+            ("i64", "-16", constant(0xffff_fff0, u32::MAX)),
+            ("u64", "-16", constant(0xffff_fff0, u32::MAX)),
+            ("i64", "-17", constant(0xffff_ffef, u32::MAX)),
+            ("u64", "-17", constant(0xffff_ffef, 0)),
+            ("i64", "0xfffffff0", constant(0xffff_fff0, u32::MAX)),
+            ("u64", "0xfffffff0", constant(0xffff_fff0, 0)),
+            ("i64", "0x12345678", constant(0x1234_5678, 0)),
+            ("u64", "0x12345678", constant(0x1234_5678, 0)),
+        ];
+        for (kind, text, words) in widened {
+            let e32 = format!("v_cmp_lt_{kind}_e32 vcc_lo, {text}, v[1:2]");
+            assert_eq!(sources(&e32).0, words, "{e32}");
+            let e64 = format!("v_cmp_lt_{kind}_e64 s2, v[1:2], {text}");
+            assert_eq!(sources(&e64).1, words, "{e64}");
         }
 
         let error = |line: &str| instruction_error(&with(line)).2;
@@ -1713,8 +1734,8 @@ mod tests {
         let in_pair = error("v_cmp_lt_i64_e64 s[2:3], v[3:4], v[1:2]");
         assert_eq!(in_pair, "expected vcc_lo or an SGPR destination");
 
-        let source = "expected a register pair or an inline integer constant";
-        for operand in ["v1", "s[5:6]", "1.0", "65", "-17"] {
+        let source = "expected a register pair or a 32-bit constant";
+        for operand in ["v1", "s[5:6]", "1.0", "0x100000000", "-0x80000001"] {
             let line = format!("v_cmp_lt_i64_e64 s2, v[3:4], {operand}");
             assert_eq!(error(&line), source, "{line}");
         }
