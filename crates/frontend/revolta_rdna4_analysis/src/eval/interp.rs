@@ -206,6 +206,8 @@ impl<'a> Interpreter<'a> {
             BranchCondition::Scc1 => registers.read_scc(),
             BranchCondition::VccNz => Ok(registers.read_vcc_mask(&self.arena)? != 0),
             BranchCondition::VccZ => Ok(registers.read_vcc_mask(&self.arena)? == 0),
+            BranchCondition::ExecZ => Ok(self.waves[wave].exec == 0),
+            BranchCondition::ExecNz => Ok(self.waves[wave].exec != 0),
         }
     }
 
@@ -998,6 +1000,25 @@ mod tests {
         // The comparison of an input element leaves a bit no branch can decide on.
         let compared = "v_cmp_lt_f32_e32 vcc_lo, 0, v1\n\ts_cbranch_vccnz";
         aborted(compared, 7, EvalError::SymbolicVcc { lane: 0 });
+    }
+
+    #[test]
+    fn a_branch_on_exec_finds_every_lane_active() {
+        let lines = [
+            "s_mov_b32 s4, 0",
+            "s_cbranch_execnz .Lsome",
+            "s_add_co_i32 s4, s4, 2",
+            ".Lsome:",
+            "s_cbranch_execz .Lnone",
+            "s_add_co_i32 s4, s4, 2",
+            ".Lnone:",
+            "v_lshlrev_b32_e32 v0, s4, v0",
+        ];
+        let branched = COPY.replace("v_lshlrev_b32_e32 v0, 2, v0", &lines.join("\n\t"));
+
+        // Each wave skips the first add and runs the second, so it shifts by the copy kernel's
+        // count.
+        assert_eq!(run_kernel(&branched, 64), run_kernel(COPY, 64));
     }
 
     #[test]

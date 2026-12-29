@@ -39,6 +39,9 @@ pub(crate) struct WaveState {
     pub pc: InstrId,
     pub registers: WaveRegisters,
     pub status: Status,
+    /// EXEC: the wave's active lanes, one bit per lane. Every lane of a wave is active and no
+    /// instruction writes it, so vector, memory and LDS instructions run all 32 lanes.
+    pub exec: u32,
     /// The destinations of each scalar load `kmcnt` counts that no wait has completed, oldest
     /// first.
     pub km_in_flight: VecDeque<Vec<Sgpr>>,
@@ -58,12 +61,13 @@ pub(crate) struct DsInFlight {
 }
 
 impl WaveState {
-    /// A ready wave at the kernel's first instruction.
+    /// A ready wave at the kernel's first instruction, with every lane active.
     pub fn new(registers: WaveRegisters) -> Self {
         Self {
             pc: InstrId(0),
             registers,
             status: Status::Ready,
+            exec: u32::MAX,
             km_in_flight: VecDeque::new(),
             load_in_flight: VecDeque::new(),
             ds_in_flight: VecDeque::new(),

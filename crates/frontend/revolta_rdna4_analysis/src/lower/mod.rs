@@ -267,6 +267,14 @@ fn lower_instruction(
             condition: BranchCondition::VccZ,
             target: branch_target(target, labels)?,
         }),
+        ("s_cbranch_execz", [target]) => Ok(CondBranch {
+            condition: BranchCondition::ExecZ,
+            target: branch_target(target, labels)?,
+        }),
+        ("s_cbranch_execnz", [target]) => Ok(CondBranch {
+            condition: BranchCondition::ExecNz,
+            target: branch_target(target, labels)?,
+        }),
         ("v_readfirstlane_b32", [dst, src]) => Ok(ReadFirstLane {
             dst: sgpr(dst).ok_or("expected one destination SGPR")?,
             src: vgpr(src).ok_or("expected one source VGPR")?,
@@ -481,6 +489,8 @@ fn lower_instruction(
             | "s_cbranch_scc1"
             | "s_cbranch_vccnz"
             | "s_cbranch_vccz"
+            | "s_cbranch_execz"
+            | "s_cbranch_execnz"
             | "global_load_b32"
             | "global_load_b96"
             | "global_load_b128"
@@ -1923,6 +1933,14 @@ mod tests {
         .unwrap();
         let branches = [BranchCondition::VccNz, BranchCondition::VccZ].map(|vcc| branch(vcc, 1));
         assert_eq!(on_vcc.instructions.as_slice()[1..3], branches);
+
+        let on_exec = lower(&with(
+            ".Lback:\n\ts_cbranch_execz .Lback\n\ts_cbranch_execnz .Lback",
+        ))
+        .unwrap();
+        let branches =
+            [BranchCondition::ExecZ, BranchCondition::ExecNz].map(|exec| branch(exec, 1));
+        assert_eq!(on_exec.instructions.as_slice()[1..3], branches);
 
         let undefined = instruction_error(&with("s_cbranch_scc0 .Lnowhere"));
         assert_eq!(undefined, (1, "s_cbranch_scc0".into(), "undefined label"));

@@ -172,6 +172,10 @@ pub enum BranchCondition {
     VccNz,
     /// No lane's VCC bit is set.
     VccZ,
+    /// No lane is active.
+    ExecZ,
+    /// Some lane is active.
+    ExecNz,
 }
 
 /// A lane mask that selects or receives one bit per lane of a 32-lane wave: VCC's low half or
