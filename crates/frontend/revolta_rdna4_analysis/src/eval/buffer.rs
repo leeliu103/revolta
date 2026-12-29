@@ -1,6 +1,8 @@
 //! Raw buffer loads for a single lane.
 //! A buffer resource defines the base address and bounds of each access to global memory.
 
+use revolta_expr::symbolic_full::Real;
+
 use crate::ir::{BufferAddress, ScalarSrc, Sgpr, Vgpr};
 
 use super::wave::WaveId;
@@ -59,12 +61,14 @@ impl Interpreter<'_> {
         })
     }
 
-    /// Locate `lane`'s access of one word, which lies inside only as a whole.
+    /// Locate `lane`'s access of `access_size` bytes, two or four, which lies inside only as a
+    /// whole.
     fn buffer_range(
         &self,
         wave: WaveId,
         lane: usize,
         address: BufferAddress,
+        access_size: u64,
     ) -> Result<BufferRange, EvalError> {
         let resource = self.buffer_resource(wave, address.rsrc)?;
         let registers = &self.waves[wave].registers;
@@ -79,7 +83,7 @@ impl Interpreter<'_> {
         let buffer_offset =
             u64::from(vgpr_offset) + u64::from(soffset) + address.imm_offset.bytes();
 
-        if buffer_offset + 4 > resource.size {
+        if buffer_offset + access_size > resource.size {
             return Ok(BufferRange::Outside);
         }
         let start = resource
@@ -87,6 +91,27 @@ impl Interpreter<'_> {
             .checked_add(buffer_offset)
             .ok_or(EvalError::AddressOverflow)?;
         Ok(BufferRange::Inside(start))
+    }
+
+    /// Load 16 bits zero-extended: a bf16 element as the low half of a word whose high half is
+    /// +0; zero outside the buffer.
+    pub(super) fn buffer_load_u16(
+        &mut self,
+        wave: WaveId,
+        lane: usize,
+        address: BufferAddress,
+        dst: Vgpr,
+    ) -> Result<(), EvalError> {
+        let value = match self.buffer_range(wave, lane, address, 2)? {
+            BufferRange::Inside(start) => Word::Bf16 {
+                low: self.global.load_bf16(start, &mut self.arena)?,
+                high: self.arena.real(Real::zero()),
+            },
+            BufferRange::Outside => Word::Value(self.arena.int(0)),
+        };
+        self.waves[wave]
+            .registers
+            .start_vector_load(lane, &[dst], &[value])
     }
 
     /// Load one word into `dst`, zero outside the buffer, pending until a wait on the load
@@ -98,7 +123,7 @@ impl Interpreter<'_> {
         address: BufferAddress,
         dst: Vgpr,
     ) -> Result<(), EvalError> {
-        let value = match self.buffer_range(wave, lane, address)? {
+        let value = match self.buffer_range(wave, lane, address, 4)? {
             BufferRange::Inside(start) => self.global.load_dword(start, &mut self.arena)?,
             BufferRange::Outside => Word::Value(self.arena.int(0)),
         };

@@ -6,7 +6,8 @@ use revolta_expr::symbolic_full::{ExprArena, ExprId, Type, Width};
 use revolta_graph::{EventGraph, GraphBuilder, Provenance};
 
 use crate::ir::{
-    BranchCondition, CarryOp, InstrId, LaneMask, LoweredInstr, LoweredKernel, Vgpr, Vop3Src,
+    BranchCondition, BufferLoadDst, CarryOp, InstrId, LaneMask, LoweredInstr, LoweredKernel, Vgpr,
+    Vop3Src,
 };
 
 use super::EvalError;
@@ -241,7 +242,7 @@ impl<'a> Interpreter<'a> {
                 // The wave counts a load once, whatever its lanes.
                 let load = match instruction {
                     LoweredInstr::GlobalLoad { dst, .. } => dst.regs().to_vec(),
-                    LoweredInstr::BufferLoad { dst, .. } => vec![*dst],
+                    LoweredInstr::BufferLoad { dst, .. } => dst.regs().to_vec(),
                     _ => return Ok(()),
                 };
                 self.waves[wave].load_in_flight.push_back(load);
@@ -408,9 +409,10 @@ impl<'a> Interpreter<'a> {
                 &src.regs(),
                 *address,
             ),
-            LoweredInstr::BufferLoad { dst, address } => {
-                self.buffer_load(wave, lane, *address, *dst)
-            }
+            LoweredInstr::BufferLoad { dst, address } => match dst {
+                BufferLoadDst::U16(dst) => self.buffer_load_u16(wave, lane, *address, *dst),
+                BufferLoadDst::B32(dst) => self.buffer_load(wave, lane, *address, *dst),
+            },
             _ => Err(EvalError::UnsupportedInstruction),
         }
     }
@@ -494,6 +496,14 @@ mod tests {
         ]
     }
 
+    /// `arrays` of bf16 elements.
+    fn bf16_arrays(len: u64) -> [ArrayDef; 2] {
+        arrays(len).map(|array| ArrayDef {
+            element: Element::Bf16,
+            ..array
+        })
+    }
+
     fn lower(source: &str) -> LoweredKernel {
         lower_kernel(&parse_kernel(source, "copy").unwrap()).unwrap()
     }
@@ -554,10 +564,7 @@ mod tests {
 
     #[test]
     fn copies_a_bf16_array_two_elements_to_a_word() {
-        let bf16 = arrays(128).map(|array| ArrayDef {
-            element: Element::Bf16,
-            ..array
-        });
+        let bf16 = bf16_arrays(128);
         let (terminal, elements) = run_on(COPY, &bf16);
         let expected: Vec<_> = (0..128).map(|i| (i, format!("in[{i}]"))).collect();
 
@@ -585,10 +592,7 @@ mod tests {
 
     #[test]
     fn lds_words_and_lane_exchanges_keep_two_bf16_halves() {
-        let bf16 = arrays(128).map(|array| ArrayDef {
-            element: Element::Bf16,
-            ..array
-        });
+        let bf16 = bf16_arrays(128);
         // The copy kernel with LDS, where `lines` move each loaded word from v1 to v2.
         let moved = |load: &str, lines: &[&str]| {
             let lines = format!("{}\n\tglobal_store_b32 v0, v2, s[2:3]", lines.join("\n\t"));
@@ -957,6 +961,62 @@ mod tests {
         };
         assert!(shared(4).iter().all(|(_, value)| value == "in[3]"));
         assert!(shared(120).iter().all(|(_, value)| value == "0"));
+    }
+
+    #[test]
+    fn a_16_bit_buffer_load_reads_one_bf16_element() {
+        let load = |records, line: &str, arrays: &[ArrayDef]| {
+            run_on(&with_buffer(BASE_HIGH, records, 0x3002_0000, line), arrays)
+        };
+        // Stored as a word at 4i, a loaded element lies below +0.
+        let stored = |element: fn(u64) -> String| -> Vec<_> {
+            let half = |i| if i % 2 == 0 { element(i) } else { "0".into() };
+            (0..128).map(|i| (i, half(i))).collect()
+        };
+
+        // The buffer's 126 bytes hold the elements at 4i of the first 32 of the 64 work-items.
+        let per_lane = "buffer_load_u16 v1, v0, s[4:7], null offen";
+        let inside = |i| {
+            if i < 64 {
+                format!("in[{i}]")
+            } else {
+                "0".into()
+            }
+        };
+        let loaded = load(126, per_lane, &bf16_arrays(128));
+        assert_eq!(loaded, (Terminal::Completed, stored(inside)));
+
+        // The buffer's last two bytes are an element; one byte is outside, and reads zero.
+        let shared = |records, offset: u32| {
+            let line = format!("buffer_load_u16 v1, off, s[4:7], null offset:{offset}");
+            load(records, &line, &bf16_arrays(128))
+        };
+        let last = (Terminal::Completed, stored(|_| "in[62]".into()));
+        assert_eq!(shared(126, 124), last);
+        let zero = (Terminal::Completed, stored(|_| "0".into()));
+        assert_eq!(shared(126, 125), zero);
+
+        // Two bytes of two elements are no element, and a word's 16 bits are unknown.
+        let unread = |address| Terminal::Aborted {
+            wave: WaveId(0),
+            pc: InstrId(7),
+            error: EvalError::GlobalRead { address },
+        };
+        assert_eq!(shared(127, 125).0, unread(0x207d));
+        assert_eq!(load(126, per_lane, &arrays(64)).0, unread(0x2000));
+
+        // Only a wait on the load counter completes the load.
+        let kernel = with_buffer(BASE_HIGH, 126, 0x3002_0000, per_lane);
+        let waiting = kernel.replace("s_wait_loadcnt 0x0", "s_wait_dscnt 0x0");
+        let pending = Terminal::Aborted {
+            wave: WaveId(0),
+            pc: InstrId(9),
+            error: EvalError::PendingVgpr {
+                lane: 0,
+                reg: Vgpr(1),
+            },
+        };
+        assert_eq!(run_on(&waiting, &bf16_arrays(128)).0, pending);
     }
 
     #[test]

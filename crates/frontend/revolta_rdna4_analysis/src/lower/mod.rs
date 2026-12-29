@@ -7,9 +7,10 @@ use id_collections::IdVec;
 
 use crate::frontend::ast::{Instruction, Kernel, Operand, RegFile};
 use crate::ir::{
-    self, BranchCondition, BufferAddress, BufferImmOffset, DsLoadDst, DsStoreData, DualHalf,
-    GlobalAddress, GlobalLoadDst, GlobalStoreSrc, InstrId, LaneMask, LoweredInstr, LoweredKernel,
-    ScalarCmpOp, ScalarDst, ScalarLoadDst, ScalarSrc, ScalarSrc64, Sgpr, Vgpr, Vop3Src,
+    self, BranchCondition, BufferAddress, BufferImmOffset, BufferLoadDst, DsLoadDst, DsStoreData,
+    DualHalf, GlobalAddress, GlobalLoadDst, GlobalStoreSrc, InstrId, LaneMask, LoweredInstr,
+    LoweredKernel, ScalarCmpOp, ScalarDst, ScalarLoadDst, ScalarSrc, ScalarSrc64, Sgpr, Vgpr,
+    Vop3Src,
 };
 
 #[derive(Debug, PartialEq, Eq)]
@@ -396,8 +397,12 @@ fn lower_instruction(
             src: GlobalStoreSrc::B128(vgprs(src).ok_or("expected a four-VGPR source")?),
             address: global_address(vaddr, saddr, offset)?,
         }),
+        ("buffer_load_u16", [dst, vaddr, rsrc, soffset, modifiers @ ..]) => Ok(BufferLoad {
+            dst: BufferLoadDst::U16(vgpr(dst).ok_or("expected one destination VGPR")?),
+            address: buffer_address(vaddr, rsrc, soffset, modifiers)?,
+        }),
         ("buffer_load_b32", [dst, vaddr, rsrc, soffset, modifiers @ ..]) => Ok(BufferLoad {
-            dst: vgpr(dst).ok_or("expected one destination VGPR")?,
+            dst: BufferLoadDst::B32(vgpr(dst).ok_or("expected one destination VGPR")?),
             address: buffer_address(vaddr, rsrc, soffset, modifiers)?,
         }),
         ("global_inv", []) => Ok(GlobalInv),
@@ -474,6 +479,7 @@ fn lower_instruction(
             | "global_store_b64"
             | "global_store_b96"
             | "global_store_b128"
+            | "buffer_load_u16"
             | "buffer_load_b32"
             | "v_readfirstlane_b32"
             | "v_fma_f32"
@@ -1188,8 +1194,8 @@ mod tests {
     fn lowers_a_buffer_load() {
         let with = |line: &str| COPY.replace("global_load_b32 v1, v0, s[0:1]", line);
         let lowered = |line: &str| lower(&with(line)).unwrap().instructions.as_slice()[3].clone();
-        let load = |vgpr_offset, soffset, offset| BufferLoad {
-            dst: Vgpr(1),
+        let load = |dst, vgpr_offset, soffset, offset| BufferLoad {
+            dst,
             address: BufferAddress {
                 vgpr_offset,
                 rsrc: [Sgpr(4), Sgpr(5), Sgpr(6), Sgpr(7)],
@@ -1199,16 +1205,26 @@ mod tests {
         };
 
         // `null` is a scalar offset of zero, and `off` stands for no per-lane offset.
-        let per_lane = load(Some(Vgpr(0)), ScalarSrc::Const(0), 0);
+        let word = BufferLoadDst::B32(Vgpr(1));
+        let per_lane = load(word, Some(Vgpr(0)), ScalarSrc::Const(0), 0);
         assert_eq!(
             lowered("buffer_load_b32 v1, v0, s[4:7], null offen"),
             per_lane
         );
-        let shared = load(None, ScalarSrc::Sgpr(Sgpr(8)), 0x7f_ffff);
+        let shared = load(word, None, ScalarSrc::Sgpr(Sgpr(8)), 0x7f_ffff);
         let line = "buffer_load_b32 v1, off, s[4:7], s8 offset:0x7fffff";
         assert_eq!(lowered(line), shared);
+        // A 16-bit load has the same address.
+        let half = BufferLoadDst::U16(Vgpr(1));
+        let element = load(half, Some(Vgpr(0)), ScalarSrc::Const(0), 0);
+        assert_eq!(
+            lowered("buffer_load_u16 v1, v0, s[4:7], null offen"),
+            element
+        );
 
         let error = |line: &str| instruction_error(&with(line)).2;
+        let count = "unsupported operand count";
+        assert_eq!(error("buffer_load_u16 v1, v0, s[4:7]"), count);
         let form = "expected `off`, or a VGPR with offen, and an optional byte offset";
         assert_eq!(error("buffer_load_b32 v1, v0, s[4:7], null"), form);
         assert_eq!(error("buffer_load_b32 v1, v0, s[4:7], null offset:8"), form);

@@ -154,6 +154,18 @@ impl GlobalMemory {
         Err(EvalError::GlobalRead { address })
     }
 
+    /// The element of a bf16 input at the 2-byte aligned `address`.
+    pub fn load_bf16(&self, address: u64, arena: &mut ExprArena) -> Result<ExprId, EvalError> {
+        let is_bf16_input =
+            |region: &&Region| region.kind == ArrayKind::Input && region.element == Element::Bf16;
+        self.regions
+            .iter()
+            .filter(is_bf16_input)
+            .find_map(|region| Some((region.name, region.index_of_element(address)?)))
+            .map(|(name, index)| arena.input_element(name, index))
+            .ok_or(EvalError::GlobalRead { address })
+    }
+
     /// Interpret a stored word according to the output's elements and record their
     /// mathematical values. Output elements cannot be loaded; a later store replaces them.
     pub fn store_dword(
@@ -480,6 +492,30 @@ mod tests {
             global.store_dword(0x5000, pair, &mut arena),
             Err(EvalError::InvalidFloatOutput { address: 0x5000 })
         );
+    }
+
+    #[test]
+    fn loads_one_element_of_a_bf16_input() {
+        let mut arena = ExprArena::new();
+        let arrays = [
+            bf16("in", 0x2000, ArrayKind::Input),
+            bf16("out", 0x3000, ArrayKind::Output(OutputType::F32)),
+            array("words", 0x4000, ArrayKind::Input),
+        ];
+        let global = GlobalMemory::new(&arrays, &KERNARG, &mut arena).unwrap();
+
+        // Every element loads alone, the last of the 64 too.
+        for (address, element) in [(0x2000, "in[0]"), (0x2006, "in[3]"), (0x207e, "in[63]")] {
+            let loaded = global.load_bf16(address, &mut arena).unwrap();
+            assert_eq!(arena.display_expr(loaded), element);
+        }
+        // A byte inside an element, the array's end, an output and a word array hold none.
+        for address in [0x2005, 0x2080, 0x3000, 0x4000] {
+            assert_eq!(
+                global.load_bf16(address, &mut arena),
+                Err(EvalError::GlobalRead { address })
+            );
+        }
     }
 
     #[test]
