@@ -99,6 +99,11 @@ fn lower_instruction(instruction: &Instruction) -> Result<LoweredInstr, &'static
             base,
             offset,
         ),
+        ("s_and_b32", operands) => lower_scalar_op32(ir::ScalarOp32::AndB32, operands),
+        ("s_xor_b32", operands) => lower_scalar_op32(ir::ScalarOp32::XorB32, operands),
+        ("s_lshl_b32", operands) => lower_scalar_op32(ir::ScalarOp32::LShlB32, operands),
+        ("s_lshr_b32", operands) => lower_scalar_op32(ir::ScalarOp32::LShrB32, operands),
+        ("s_ashr_i32", operands) => lower_scalar_op32(ir::ScalarOp32::AShrI32, operands),
         ("s_cselect_b32", operands) => lower_scalar_op32(ir::ScalarOp32::CSelectB32, operands),
         ("s_cmp_ge_u32", operands) => lower_scalar_cmp(ir::ScalarCmpOp::GeU32, operands),
         ("v_lshlrev_b32_e32", operands) => lower_bin_op(ir::BinOp::LShlRev32, operands),
@@ -422,6 +427,21 @@ mod tests {
         assert!(lower(&with("s_cselect_b32 s2, -1, 0")).is_ok());
         // 0x3e22f983 is the inline float 1/(2*pi).
         assert!(lower(&with("s_cselect_b32 s2, 0x3e22f983, 200")).is_ok());
+    }
+
+    #[test]
+    fn lowers_the_scalar_shifts_and_bitwise_operations() {
+        let with = |line: &str| COPY.replace("v_lshlrev_b32_e32 v0, 2, v0", line);
+        let op = |line: &str| match &lower(&with(line)).unwrap().instructions.as_slice()[1] {
+            ScalarOp32 { op, .. } => *op,
+            other => panic!("expected a scalar operation, not {other:?}"),
+        };
+
+        assert_eq!(op("s_and_b32 s12, s2, -8"), ir::ScalarOp32::AndB32);
+        assert_eq!(op("s_lshl_b32 s3, s13, 5"), ir::ScalarOp32::LShlB32);
+        assert_eq!(op("s_lshr_b32 s2, s2, 29"), ir::ScalarOp32::LShrB32);
+        assert_eq!(op("s_ashr_i32 s2, ttmp9, 31"), ir::ScalarOp32::AShrI32);
+        assert_eq!(op("s_xor_b32 s8, s15, s14"), ir::ScalarOp32::XorB32);
     }
 
     #[test]

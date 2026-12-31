@@ -150,7 +150,13 @@ fn scalar_op32(
     a: u32,
     b: u32,
 ) -> Result<(u32, Option<bool>), EvalError> {
+    let scc_if_nonzero = |value: u32| (value, Some(value != 0));
     Ok(match op {
+        ScalarOp32::AndB32 => scc_if_nonzero(a & b),
+        ScalarOp32::XorB32 => scc_if_nonzero(a ^ b),
+        ScalarOp32::LShlB32 => scc_if_nonzero(a << (b & 31)),
+        ScalarOp32::LShrB32 => scc_if_nonzero(a >> (b & 31)),
+        ScalarOp32::AShrI32 => scc_if_nonzero(((a as i32) >> (b & 31)) as u32),
         ScalarOp32::CSelectB32 => (if registers.read_scc()? { a } else { b }, None),
     })
 }
@@ -224,6 +230,26 @@ mod tests {
         let unwritten = WaveRegisters::default();
         let select = scalar_op32(&unwritten, ScalarOp32::CSelectB32, 1, 2);
         assert_eq!(select, Err(EvalError::UninitializedScc));
+    }
+
+    #[test]
+    fn a_shift_or_bitwise_result_sets_scc_when_it_is_nonzero() {
+        let registers = WaveRegisters::default();
+        let compute = |op, a, b| scalar_op32(&registers, op, a, b);
+        let and = |a, b| compute(ScalarOp32::AndB32, a, b);
+        assert_eq!(and(0x0005_0003, 0xffff), Ok((3, Some(true))));
+        assert_eq!(and(0x0005_0000, 0xffff), Ok((0, Some(false))));
+        assert_eq!(compute(ScalarOp32::XorB32, 6, 3), Ok((5, Some(true))));
+
+        // A shift uses its count's low five bits: 33 shifts by one.
+        let left = compute(ScalarOp32::LShlB32, 0x8000_0003, 33);
+        assert_eq!(left, Ok((6, Some(true))));
+        let right = compute(ScalarOp32::LShrB32, 0x8000_0000, 33);
+        assert_eq!(right, Ok((0x4000_0000, Some(true))));
+        // An arithmetic shift fills with the sign bit.
+        let arithmetic = |a, b| compute(ScalarOp32::AShrI32, a, b);
+        assert_eq!(arithmetic(0x8000_0000, 33), Ok((0xc000_0000, Some(true))));
+        assert_eq!(arithmetic(2, 31), Ok((0, Some(false))));
     }
 
     #[test]
