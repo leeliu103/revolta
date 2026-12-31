@@ -7,7 +7,7 @@ mod eval;
 mod ir;
 mod lower;
 
-pub use eval::{EvalError, WaveId, WaveRegisters, WaveState};
+pub use eval::{EvalError, WaveId, WaveRegisters, WaveState, WorkgroupLaunch, initialize_waves};
 pub use ir::{
     BinOp, GlobalAddress, GlobalLoadDst, GlobalStoreSrc, InstrId, LoweredInstr, LoweredKernel,
     ScalarLoadDst, Sgpr, Vgpr, Vop3Src,
