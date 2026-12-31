@@ -5,7 +5,7 @@ use revolta_expr::FullOutputs;
 use revolta_expr::symbolic_full::ExprArena;
 use revolta_graph::{EventGraph, GraphBuilder, Provenance};
 
-use crate::ir::{InstrId, LoweredInstr, LoweredKernel};
+use crate::ir::{BranchCondition, InstrId, LoweredInstr, LoweredKernel};
 
 use super::EvalError;
 use super::arithm::{evaluate_bin_op, evaluate_dual_half, evaluate_ternary_op, evaluate_unary_op};
@@ -111,14 +111,14 @@ impl<'a> Interpreter<'a> {
             .map(|(wave, _)| wave)
     }
 
-    /// Execute the instruction at `wave`'s pc and move past it.
+    /// Execute the instruction at `wave`'s pc and move past it, or to a taken branch's target.
     pub(super) fn step(&mut self, wave: WaveId, kernel: &LoweredKernel) -> Result<(), EvalError> {
         let pc = self.waves[wave].pc;
         let instruction = kernel
             .instructions
             .get(pc)
             .ok_or(EvalError::MissingEndPgm)?;
-
+        let mut next = InstrId(pc.0 + 1);
         match instruction {
             LoweredInstr::EndPgm => {
                 self.barrier_exit(wave)?;
@@ -130,6 +130,11 @@ impl<'a> Interpreter<'a> {
             LoweredInstr::BarrierWait => {
                 if !self.barrier_wait(wave, pc)? {
                     return Ok(()); // pc advances when the phase completes
+                }
+            }
+            LoweredInstr::CondBranch { condition, target } => {
+                if self.branch_taken(wave, *condition)? {
+                    next = *target;
                 }
             }
             LoweredInstr::MovScalar32 { .. }
@@ -156,8 +161,16 @@ impl<'a> Interpreter<'a> {
             | LoweredInstr::GlobalStore { .. }
             | LoweredInstr::BufferLoad { .. } => self.execute_value(wave, instruction)?,
         }
-        self.waves[wave].pc = InstrId(pc.0 + 1);
+        self.waves[wave].pc = next;
         Ok(())
+    }
+
+    /// Whether `condition` holds for `wave`.
+    fn branch_taken(&self, wave: WaveId, condition: BranchCondition) -> Result<bool, EvalError> {
+        let registers = &self.waves[wave].registers;
+        match condition {
+            BranchCondition::Scc1 => registers.read_scc(),
+        }
     }
 
     /// Execute the data effects of an instruction.
@@ -209,6 +222,7 @@ impl<'a> Interpreter<'a> {
             | LoweredInstr::DsLoad { .. }
             | LoweredInstr::BarrierSignal
             | LoweredInstr::BarrierWait
+            | LoweredInstr::CondBranch { .. }
             | LoweredInstr::WaitCnt { .. }
             | LoweredInstr::Nop
             | LoweredInstr::EndPgm => Err(EvalError::UnsupportedInstruction),
@@ -581,6 +595,31 @@ mod tests {
     }
 
     #[test]
+    fn a_backward_branch_repeats_a_loop_while_scc_is_set() {
+        let lines = [
+            "s_mov_b32 s4, 0",
+            ".Lloop:",
+            "v_lshlrev_b32_e32 v0, 1, v0",
+            "s_add_co_i32 s4, s4, 1",
+            "s_cmp_lg_u32 s4, 2",
+            "s_cbranch_scc1 .Lloop",
+        ];
+        let looped = COPY.replace("v_lshlrev_b32_e32 v0, 2, v0", &lines.join("\n\t"));
+
+        // Two rounds shift each lane's index by the two bits of the copy kernel's shift.
+        assert_eq!(run_kernel(&looped, 64), run_kernel(COPY, 64));
+
+        // No instruction wrote the SCC this branch reads.
+        let unwritten = COPY.replace("s_endpgm", ".Lend:\n\ts_cbranch_scc1 .Lend\n\ts_endpgm");
+        let aborted = Terminal::Aborted {
+            wave: WaveId(0),
+            pc: InstrId(6),
+            error: EvalError::UninitializedScc,
+        };
+        assert_eq!(run_kernel(&unwritten, 64).0, aborted);
+    }
+
+    #[test]
     fn the_shift_turns_each_work_item_id_into_a_byte_offset() {
         let kernel = lower(COPY);
         let mut interp = interpreter(&kernel, &[]);
@@ -668,6 +707,21 @@ mod tests {
         assert_eq!(end_with(&[signal, wait, wait]), again);
         let exits = aborted(0, 7, BarrierMisuse::SignalThenExit);
         assert_eq!(end_with(&[signal]), exits);
+    }
+
+    #[test]
+    fn a_wave_may_exit_instead_of_signaling() {
+        // Only the second wave leaves, the one whose index in the workgroup is not 0.
+        let lines = [
+            "s_bfe_u32 s4, ttmp8, 0x50019",
+            "s_cmp_lg_u32 s4, 0",
+            "s_cbranch_scc1 .Lend",
+            "s_barrier_signal -1",
+            "s_barrier_wait -1",
+            ".Lend:",
+        ];
+
+        assert_eq!(end_with(&lines), Terminal::Completed);
     }
 
     #[test]

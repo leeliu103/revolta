@@ -1,5 +1,6 @@
 //! Lowering parsed RDNA 4 assembly into typed instructions for symbolic execution.
 
+use std::collections::BTreeMap;
 use std::f32::consts::FRAC_1_PI;
 use std::fmt;
 
@@ -7,9 +8,9 @@ use id_collections::IdVec;
 
 use crate::frontend::ast::{Instruction, Kernel, Operand, RegFile};
 use crate::ir::{
-    self, BufferAddress, BufferImmOffset, BufferLoadDst, DsLoadDst, DsStoreData, DualHalf,
-    GlobalAddress, GlobalLoadDst, GlobalStoreSrc, LoweredInstr, LoweredKernel, ScalarCmpOp,
-    ScalarLoadDst, ScalarSrc, ScalarSrc64, Sgpr, Vgpr, Vop3Src,
+    self, BranchCondition, BufferAddress, BufferImmOffset, BufferLoadDst, DsLoadDst, DsStoreData,
+    DualHalf, GlobalAddress, GlobalLoadDst, GlobalStoreSrc, InstrId, LoweredInstr, LoweredKernel,
+    ScalarCmpOp, ScalarLoadDst, ScalarSrc, ScalarSrc64, Sgpr, Vgpr, Vop3Src,
 };
 
 #[derive(Debug, PartialEq, Eq)]
@@ -55,10 +56,12 @@ pub fn lower_kernel(kernel: &Kernel) -> Result<LoweredKernel, LowerError> {
         .iter()
         .enumerate()
         .map(|(index, instruction)| {
-            lower_instruction(instruction).map_err(|reason| LowerError::Instruction {
-                index,
-                opcode: instruction.opcode.clone(),
-                reason,
+            lower_instruction(instruction, &kernel.labels).map_err(|reason| {
+                LowerError::Instruction {
+                    index,
+                    opcode: instruction.opcode.clone(),
+                    reason,
+                }
             })
         })
         .collect::<Result<_, _>>()?;
@@ -90,7 +93,10 @@ pub fn declares_gfx1201(source: &str) -> bool {
 /// What lowering reports for an opcode it does not know.
 const UNKNOWN_OPCODE: &str = "unsupported instruction";
 
-fn lower_instruction(instruction: &Instruction) -> Result<LoweredInstr, &'static str> {
+fn lower_instruction(
+    instruction: &Instruction,
+    labels: &BTreeMap<String, usize>,
+) -> Result<LoweredInstr, &'static str> {
     use LoweredInstr::*;
     if let Some(second) = &instruction.second {
         return lower_dual(instruction, second);
@@ -156,6 +162,10 @@ fn lower_instruction(instruction: &Instruction) -> Result<LoweredInstr, &'static
         ("s_lshl_b64", operands) => lower_scalar_shift64(ir::ScalarShift64::LShlB64, operands),
         ("s_cmp_lg_u32", operands) => lower_scalar_cmp(ir::ScalarCmpOp::LgU32, operands),
         ("s_cmp_ge_u32", operands) => lower_scalar_cmp(ir::ScalarCmpOp::GeU32, operands),
+        ("s_cbranch_scc1", [target]) => Ok(CondBranch {
+            condition: BranchCondition::Scc1,
+            target: branch_target(target, labels)?,
+        }),
         ("v_and_b32_e32", operands) => lower_bin_op(ir::BinOp::And32, operands),
         ("v_or_b32_e32", operands) => lower_bin_op(ir::BinOp::Or32, operands),
         ("v_xor_b32_e32", operands) => lower_bin_op(ir::BinOp::Xor32, operands),
@@ -237,6 +247,7 @@ fn lower_instruction(instruction: &Instruction) -> Result<LoweredInstr, &'static
             | "v_s_rcp_f32"
             | "s_mul_f32"
             | "s_add_nc_u64"
+            | "s_cbranch_scc1"
             | "global_load_b32"
             | "global_store_b32"
             | "buffer_load_b128"
@@ -308,6 +319,19 @@ fn lower_scalar_unary_f32(
         dst: sgpr(dst).ok_or("expected one destination SGPR")?,
         src: scalar_source(src).ok_or("expected an SGPR or a 32-bit constant source")?,
     })
+}
+
+fn branch_target(
+    operand: &Operand,
+    labels: &BTreeMap<String, usize>,
+) -> Result<InstrId, &'static str> {
+    let Operand::Label(label) = operand else {
+        return Err("expected a label");
+    };
+    let index = labels.get(label).ok_or("undefined label")?;
+    Ok(InstrId(
+        u32::try_from(*index).map_err(|_| "label beyond 2^32 instructions")?,
+    ))
 }
 
 fn lower_scalar_shift64(
@@ -1192,6 +1216,26 @@ mod tests {
         let reason = "expected at most one 32-bit literal";
         assert_eq!(literals, (1, "s_lshl_b64".into(), reason));
         assert!(lower(&with("s_lshl_b64 s[2:3], 100, 100")).is_ok());
+    }
+
+    #[test]
+    fn lowers_a_branch_on_scc_to_the_instruction_its_label_precedes() {
+        let with = |lines: &str| COPY.replace("v_lshlrev_b32_e32 v0, 2, v0", lines);
+
+        let back = lower(&with(
+            ".Lback:\n\ts_cmp_lg_u32 s9, 8\n\ts_cbranch_scc1 .Lback",
+        ))
+        .unwrap();
+        let taken_if_set = CondBranch {
+            condition: BranchCondition::Scc1,
+            target: InstrId(1),
+        };
+        assert_eq!(back.instructions.as_slice()[2], taken_if_set);
+
+        let undefined = instruction_error(&with("s_cbranch_scc1 .Lnowhere"));
+        assert_eq!(undefined, (1, "s_cbranch_scc1".into(), "undefined label"));
+        let register = instruction_error(&with("s_cbranch_scc1 s2"));
+        assert_eq!(register, (1, "s_cbranch_scc1".into(), "expected a label"));
     }
 
     #[test]

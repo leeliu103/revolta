@@ -116,6 +116,13 @@ pub enum ScalarCmpOp {
     GeU32,
 }
 
+/// The condition of a conditional branch, which is uniform across the wave.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BranchCondition {
+    /// SCC is set.
+    Scc1,
+}
+
 /// The SGPRs a scalar load writes, one per 32 bits: an aligned tuple of two or four.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScalarLoadDst {
@@ -339,6 +346,10 @@ pub enum LoweredInstr {
         src0: ScalarSrc,
         src1: ScalarSrc,
     },
+    CondBranch {
+        condition: BranchCondition,
+        target: InstrId,
+    },
     /// `dst = src0 op src1` in each lane.
     BinOp {
         op: BinOp,
@@ -425,6 +436,7 @@ impl LoweredInstr {
             Self::AddScalar64 { .. } => "s_add_nc_u64",
             Self::ShiftScalar64 { .. } => "scalar shift (64-bit)",
             Self::ScalarCmp { .. } => "s_cmp",
+            Self::CondBranch { .. } => "s_cbranch",
             Self::BinOp { .. } => "vector op",
             Self::UnaryOp { .. } => "vector op (1 source)",
             Self::TernaryOp { .. } => "vector op (3 sources)",

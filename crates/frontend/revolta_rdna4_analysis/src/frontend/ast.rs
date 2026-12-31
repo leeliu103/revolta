@@ -48,4 +48,6 @@ pub enum Operand {
     Offset(i64),
     /// A buffer instruction's `offen` flag: its address VGPR is a byte offset.
     Offen,
+    /// A branch target.
+    Label(String),
 }

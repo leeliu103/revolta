@@ -52,13 +52,16 @@ fn signed_integer(text: &str) -> Option<i64> {
     }
 }
 
-/// Parse a register, register range, integer, memory offset, or modifier.
+/// Parse a register, register range, integer, memory offset, modifier, or branch target.
 fn operand(text: &str) -> Option<Operand> {
     if let Some(value) = signed_integer(text) {
         return Some(Operand::Imm(value));
     }
     if let Some(offset) = text.strip_prefix("offset:") {
         return signed_integer(offset).map(Operand::Offset);
+    }
+    if text.starts_with(".L") {
+        return Some(Operand::Label(text.into()));
     }
     if text == "null" {
         return Some(Operand::Null);
@@ -303,6 +306,16 @@ mod tests {
             parse_kernel(&twice, "copy").unwrap_err(),
             "duplicate label \".LBB0_1\""
         );
+    }
+
+    #[test]
+    fn a_branch_names_its_target_label() {
+        let branch = ".LBB0_1:\n\ts_cbranch_scc1 .LBB0_1";
+        let source = COPY.replace("\tv_lshlrev_b32_e32 v0, 2, v0", branch);
+        let kernel = parse_kernel(&source, "copy").unwrap();
+
+        let target = [Operand::Label(".LBB0_1".into())];
+        assert_eq!(kernel.instructions[1], instr("s_cbranch_scc1", &target));
     }
 
     #[test]
