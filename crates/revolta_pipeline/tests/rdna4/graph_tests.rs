@@ -194,3 +194,19 @@ fn gemm_fp16_stores_in_flight_at_a_barrier_race_other_waves_loads() {
         );
     }
 }
+
+// Test that the GEMM races once two waves store one output element: with the offset of each
+// wave's first store kept inside the first 16 rows of C, every wave stores the same tile, and
+// no wait orders one wave's store with another's.
+#[test]
+fn gemm_fp16_stores_of_two_waves_to_one_output_race() {
+    let store = "\tbuffer_store_b128 v[8:11], v4, s[0:3], null offen\n";
+    let source = rdna4_fixture!("success/gemm_fp16");
+    let folded = format!("\tv_and_b32_e32 v4, 0xfff, v4\n{store}");
+    assert_eq!(source.matches(store).count(), 1);
+
+    let run = run_gemm_fp16(&source.replace(store, &folded));
+    let waves = races(&run, ConflictKind::WriteWrite, Space::Global, "store");
+    assert!(!waves.is_empty());
+    assert!(waves.iter().all(|(earlier, later)| earlier != later));
+}
