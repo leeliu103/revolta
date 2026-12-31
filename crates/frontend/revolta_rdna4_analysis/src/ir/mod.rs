@@ -162,6 +162,20 @@ impl BufferLoadDst {
     }
 }
 
+/// The VGPRs a DS store reads at one address, one per 32 bits: a tuple of four.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DsStoreData {
+    B128([Vgpr; 4]),
+}
+
+impl DsStoreData {
+    pub fn regs(self) -> Vec<Vgpr> {
+        match self {
+            Self::B128(regs) => regs.to_vec(),
+        }
+    }
+}
+
 /// A global instruction's address in each lane: an SGPR-pair base plus a 32-bit VGPR offset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GlobalAddress {
@@ -345,6 +359,12 @@ pub enum LoweredInstr {
         dst: BufferLoadDst,
         address: BufferAddress,
     },
+    /// Each lane stores `data` in the LDS at its address VGPR plus the byte `offset`.
+    DsStore {
+        addr: Vgpr,
+        offset: u16,
+        data: DsStoreData,
+    },
     /// An omitted counter is unconstrained, not an implicit wait for zero.
     WaitCnt {
         loadcnt: Option<u8>,
@@ -375,6 +395,7 @@ impl LoweredInstr {
             Self::GlobalLoad { .. } => "global_load",
             Self::BufferLoad { .. } => "buffer_load",
             Self::GlobalStore { .. } => "global_store",
+            Self::DsStore { .. } => "ds_store",
             Self::WaitCnt { .. } => "s_wait",
             Self::Nop => "s_nop",
             Self::EndPgm => "s_endpgm",

@@ -11,6 +11,7 @@ use super::EvalError;
 use super::arithm::{evaluate_bin_op, evaluate_dual_half, evaluate_ternary_op, evaluate_unary_op};
 use super::global::{ArrayDef, GlobalMemory};
 use super::launch::{WorkgroupLaunch, initialize_waves};
+use super::lds::Lds;
 use super::scalar::KernargBuffer;
 use super::wave::{LANES, Status, WaveId, WaveState};
 
@@ -20,6 +21,7 @@ pub(crate) struct Interpreter<'a> {
     pub(super) arena: ExprArena,
     pub(super) kernarg: KernargBuffer<'a>,
     pub(super) global: GlobalMemory,
+    pub(super) lds: Lds,
     pub(super) waves: IdVec<WaveId, WaveState>,
     pub(super) graph: GraphBuilder,
 }
@@ -55,12 +57,25 @@ impl<'a> Interpreter<'a> {
             bytes: kernarg,
         };
         let global = GlobalMemory::new(arrays, &kernarg, &mut arena)?;
+        let lds_size = kernel
+            .descriptor
+            .get("group_segment_fixed_size")
+            .and_then(|&size| u32::try_from(size).ok())
+            .and_then(|size| size.checked_add(launch.dynamic_lds_bytes))
+            // RDNA 4 gives a workgroup up to 64 KiB of LDS.
+            .filter(|&size| size <= 64 * 1024)
+            .ok_or_else(|| EvalError::Launch {
+                message: "expected .amdhsa_group_segment_fixed_size and the dynamic LDS to \
+                          total at most 64 KiB"
+                    .into(),
+            })?;
         let graph = GraphBuilder::new(provenance, waves.len() as u32);
 
         Ok(Self {
             arena,
             kernarg,
             global,
+            lds: Lds::new(lds_size),
             waves,
             graph,
         })
@@ -112,6 +127,9 @@ impl<'a> Interpreter<'a> {
             | LoweredInstr::ScalarCmp { .. }
             | LoweredInstr::WaitCnt { .. }
             | LoweredInstr::Nop => self.execute_scalar(wave, instruction)?,
+            LoweredInstr::DsStore { .. } => {
+                self.execute_ds(wave, instruction)?;
+            }
             // Every other instruction computes register values or accesses global memory.
             LoweredInstr::ScalarLoad { .. }
             | LoweredInstr::BinOp { .. }
@@ -158,6 +176,7 @@ impl<'a> Interpreter<'a> {
             | LoweredInstr::AddScalar64 { .. }
             | LoweredInstr::ShiftScalar64 { .. }
             | LoweredInstr::ScalarCmp { .. }
+            | LoweredInstr::DsStore { .. }
             | LoweredInstr::WaitCnt { .. }
             | LoweredInstr::Nop
             | LoweredInstr::EndPgm => Err(EvalError::UnsupportedInstruction),
