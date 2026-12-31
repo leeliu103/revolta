@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 
+use revolta_expr::FullOutputs;
 use revolta_expr::symbolic_full::{ExprArena, ExprId, StringId};
 
 use super::EvalError;
@@ -116,6 +117,12 @@ impl GlobalMemory {
         let value = as_f32(arena, value).ok_or(EvalError::InvalidFloatOutput { address })?;
         self.written.insert(address, value);
         Ok(())
+    }
+
+    /// Export the output arrays with only their written elements.
+    pub fn into_outputs(self, arena: ExprArena) -> FullOutputs {
+        let outputs = self.outputs(&arena);
+        FullOutputs { arena, outputs }
     }
 
     /// Every output array with its written elements, in index order.
