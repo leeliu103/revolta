@@ -160,7 +160,8 @@ impl<'a> Interpreter<'a> {
             | LoweredInstr::Wmma16x16x16F16 { .. }
             | LoweredInstr::GlobalLoad { .. }
             | LoweredInstr::GlobalStore { .. }
-            | LoweredInstr::BufferLoad { .. } => self.execute_value(wave, instruction)?,
+            | LoweredInstr::BufferLoad { .. }
+            | LoweredInstr::BufferStore { .. } => self.execute_value(wave, instruction)?,
         }
         self.waves[wave].pc = next;
         Ok(())
@@ -198,7 +199,8 @@ impl<'a> Interpreter<'a> {
             | LoweredInstr::Dual { .. }
             | LoweredInstr::GlobalLoad { .. }
             | LoweredInstr::GlobalStore { .. }
-            | LoweredInstr::BufferLoad { .. } => {
+            | LoweredInstr::BufferLoad { .. }
+            | LoweredInstr::BufferStore { .. } => {
                 for lane in 0..LANES {
                     self.execute_lane(wave, lane, instruction)?;
                 }
@@ -282,6 +284,9 @@ impl<'a> Interpreter<'a> {
             ),
             LoweredInstr::BufferLoad { dst, address } => {
                 self.buffer_load(wave, lane, *address, dst.regs())
+            }
+            LoweredInstr::BufferStore { src, address } => {
+                self.buffer_store(wave, lane, *address, src.regs())
             }
             _ => Err(EvalError::UnsupportedInstruction),
         }
@@ -559,6 +564,51 @@ mod tests {
         // work-item 32.
         assert_eq!(run(520, load, 2), (Terminal::Completed, pairs(2, 33)));
         assert_eq!(run(520, load, 3), (Terminal::Completed, pairs(4, 32)));
+    }
+
+    #[test]
+    fn a_128_bit_buffer_store_writes_four_words() {
+        // Work-item i copies the sixteen bytes at 16i of an f16 array through a buffer over the
+        // first `records` bytes of `out`.
+        let run = |records: u32, store: &str| {
+            let lines = [
+                "s_mov_b32 s8, s2",
+                "s_and_b32 s9, s3, 0xffff",
+                &format!("s_mov_b32 s10, {records}"),
+                "s_mov_b32 s11, 0x31027000",
+                store,
+            ];
+            let load = "buffer_load_b128 v[1:4], v0, s[4:7], null offen";
+            let source = with_buffer(BASE_HIGH, 1024, 0x3102_7000, load)
+                .replace("v_lshlrev_b32_e32 v0, 2, v0", "v_lshlrev_b32_e32 v0, 4, v0")
+                .replace("global_store_b32 v0, v1, s[2:3]", &lines.join("\n\t"));
+            run_on(&source, &f16_arrays(520))
+        };
+        // The first `count` elements of `in`, `moved` elements up.
+        let copied = |count: u64, moved: u64| -> Vec<_> {
+            let element = |i| (i + moved, format!("in[{i}]"));
+            (0..count).map(element).collect()
+        };
+        let store = "buffer_store_b128 v[1:4], v0, s[8:11], null offen";
+
+        assert_eq!(run(1024, store), (Terminal::Completed, copied(512, 0)));
+        // An immediate offset of sixteen bytes moves the access by eight elements.
+        let moved = run(1040, &format!("{store} offset:16"));
+        assert_eq!(moved, (Terminal::Completed, copied(512, 8)));
+
+        // The buffer ends behind the words of the first 32 work-items: the others store nothing.
+        assert_eq!(run(512, store), (Terminal::Completed, copied(256, 0)));
+        // Each word is checked by itself: a buffer of 520 bytes holds two of the four words of
+        // work-item 32.
+        assert_eq!(run(520, store), (Terminal::Completed, copied(260, 0)));
+
+        // The buffer does not guard the output: a word inside it and behind `out` is an error.
+        let behind = Terminal::Aborted {
+            wave: WaveId(1),
+            pc: InstrId(13),
+            error: EvalError::GlobalWrite { address: 0x3410 },
+        };
+        assert_eq!(run(2048, &format!("{store} offset:32")).0, behind);
     }
 
     #[test]

@@ -172,6 +172,20 @@ impl BufferLoadDst {
     }
 }
 
+/// The VGPRs a buffer store reads, one per 32 bits: a tuple of four.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BufferStoreSrc {
+    B128([Vgpr; 4]),
+}
+
+impl BufferStoreSrc {
+    pub fn regs(&self) -> &[Vgpr] {
+        match self {
+            Self::B128(regs) => regs,
+        }
+    }
+}
+
 /// The VGPRs a DS store reads at one address, one per 32 bits: a tuple of four.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DsStoreData {
@@ -408,6 +422,11 @@ pub enum LoweredInstr {
         dst: BufferLoadDst,
         address: BufferAddress,
     },
+    /// Words out of the buffer's range are not stored.
+    BufferStore {
+        src: BufferStoreSrc,
+        address: BufferAddress,
+    },
     /// Each lane stores `data` in the LDS at its address VGPR plus the byte `offset`.
     DsStore {
         addr: Vgpr,
@@ -459,6 +478,7 @@ impl LoweredInstr {
             Self::GlobalLoad { .. } => "global_load",
             Self::BufferLoad { .. } => "buffer_load",
             Self::GlobalStore { .. } => "global_store",
+            Self::BufferStore { .. } => "buffer_store",
             Self::DsStore { .. } => "ds_store",
             Self::DsLoad { .. } => "ds_load",
             Self::WaitCnt { .. } => "s_wait",

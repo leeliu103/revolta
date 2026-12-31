@@ -1,4 +1,4 @@
-//! Raw buffer loads for a single lane.
+//! Raw buffer loads and stores for a single lane.
 //! A buffer resource defines the base address and bounds of each access to global memory.
 
 use std::ops::Range;
@@ -106,5 +106,25 @@ impl Interpreter<'_> {
         self.waves[wave]
             .registers
             .start_vector_load(lane, dst, &values)
+    }
+
+    /// Store the word of each register of `src`. gfx1201 checks the range of each word by
+    /// itself: a word outside the buffer is not stored.
+    pub(super) fn buffer_store(
+        &mut self,
+        wave: WaveId,
+        lane: usize,
+        address: BufferAddress,
+        src: &[Vgpr],
+    ) -> Result<(), EvalError> {
+        for (word, &reg) in (0u64..).zip(src) {
+            let bytes = 4 * word..4 * word + 4;
+            let BufferRange::Inside(start) = self.buffer_range(wave, lane, address, bytes)? else {
+                continue;
+            };
+            let value = self.waves[wave].registers.read_vgpr_word(lane, reg)?;
+            self.global.store_dword(start, value, &mut self.arena)?;
+        }
+        Ok(())
     }
 }

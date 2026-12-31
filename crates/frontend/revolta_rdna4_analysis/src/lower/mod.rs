@@ -8,9 +8,10 @@ use id_collections::IdVec;
 
 use crate::frontend::ast::{Instruction, Kernel, Operand, RegFile};
 use crate::ir::{
-    self, BranchCondition, BufferAddress, BufferImmOffset, BufferLoadDst, DsLoadDst, DsStoreData,
-    DualHalf, GlobalAddress, GlobalLoadDst, GlobalStoreSrc, InstrId, LoweredInstr, LoweredKernel,
-    ScalarCmpOp, ScalarLoadDst, ScalarSrc, ScalarSrc64, Sgpr, Vgpr, Vop3Src, WordHalf,
+    self, BranchCondition, BufferAddress, BufferImmOffset, BufferLoadDst, BufferStoreSrc,
+    DsLoadDst, DsStoreData, DualHalf, GlobalAddress, GlobalLoadDst, GlobalStoreSrc, InstrId,
+    LoweredInstr, LoweredKernel, ScalarCmpOp, ScalarLoadDst, ScalarSrc, ScalarSrc64, Sgpr, Vgpr,
+    Vop3Src, WordHalf,
 };
 
 #[derive(Debug, PartialEq, Eq)]
@@ -204,6 +205,10 @@ fn lower_instruction(
             src: GlobalStoreSrc::B32(vgpr(src).ok_or("expected one source VGPR")?),
             address: global_address(vaddr, saddr)?,
         }),
+        ("buffer_store_b128", [src, vaddr, rsrc, soffset, modifiers @ ..]) => Ok(BufferStore {
+            src: BufferStoreSrc::B128(vgprs(src).ok_or("expected a four-VGPR source")?),
+            address: buffer_address(vaddr, rsrc, soffset, modifiers)?,
+        }),
         ("buffer_load_b128", [dst, vaddr, rsrc, soffset, modifiers @ ..]) => Ok(BufferLoad {
             dst: BufferLoadDst::B128(vgprs(dst).ok_or("expected a four-VGPR destination")?),
             address: buffer_address(vaddr, rsrc, soffset, modifiers)?,
@@ -260,6 +265,7 @@ fn lower_instruction(
             | "s_cbranch_scc1"
             | "global_load_b32"
             | "global_store_b32"
+            | "buffer_store_b128"
             | "buffer_load_b128"
             | "v_wmma_f32_16x16x16_f16"
             | "v_cvt_f16_f32_e32"
@@ -923,6 +929,31 @@ mod tests {
             error("buffer_load_b128 v[132:135], v160, s[0:3], null"),
             form
         );
+    }
+
+    #[test]
+    fn lowers_a_128_bit_buffer_store() {
+        let with = |line: &str| COPY.replace("global_store_b32 v0, v1, s[2:3]", line);
+        let lowered = |line: &str| lower(&with(line)).unwrap().instructions.as_slice()[5].clone();
+        let store = |offset| BufferStore {
+            src: BufferStoreSrc::B128([8, 9, 10, 11].map(Vgpr)),
+            address: BufferAddress {
+                vgpr_offset: Vgpr(4),
+                rsrc: [0, 1, 2, 3].map(Sgpr),
+                imm_offset: BufferImmOffset::new(offset).unwrap(),
+            },
+        };
+
+        let line = "buffer_store_b128 v[8:11], v4, s[0:3], null offen";
+        assert_eq!(lowered(line), store(0));
+        assert_eq!(lowered(&format!("{line} offset:16")), store(16));
+
+        let error = |line: &str| instruction_error(&with(line)).2;
+        let source = "expected a four-VGPR source";
+        let three = "buffer_store_b128 v[8:10], v4, s[0:3], null offen";
+        assert_eq!(error(three), source);
+        let count = "unsupported operand count";
+        assert_eq!(error("buffer_store_b128 v[8:11], v4, s[0:3]"), count);
     }
 
     #[test]
