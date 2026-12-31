@@ -14,6 +14,6 @@ pub use eval::{ArrayDef, ArrayKind, EvalError, Terminal, WaveId, WorkgroupLaunch
 pub use ir::{
     BinOp, GlobalAddress, GlobalLoadDst, GlobalStoreSrc, InstrId, LoweredInstr, LoweredKernel,
     ScalarCmpOp, ScalarLoadDst, ScalarOp32, ScalarSrc, ScalarUnaryOp32, ScalarUnaryOpF32, Sgpr,
-    Vgpr, Vop3Src,
+    TernaryOp, Vgpr, Vop3Src,
 };
 pub use lower::{LowerError, declares_gfx1201, lower_kernel};

@@ -1,8 +1,8 @@
-//! Vector ALU arithmetic: the value of a binary operation in one lane.
+//! Vector ALU arithmetic: the value of a binary or ternary operation in one lane.
 
 use revolta_expr::symbolic_full::{ExprArena, ExprId, Type, Width};
 
-use crate::ir::{BinOp, Vop3Src};
+use crate::ir::{BinOp, TernaryOp, Vop3Src};
 
 use super::EvalError;
 use super::wave::{WaveRegisters, concrete_word};
@@ -32,6 +32,34 @@ pub(super) fn evaluate_bin_op(
     })
 }
 
+/// `op(srcs)` in `lane`, each source read as a word.
+pub(super) fn evaluate_ternary_op(
+    arena: &mut ExprArena,
+    registers: &WaveRegisters,
+    lane: usize,
+    op: TernaryOp,
+    srcs: [Vop3Src; 3],
+) -> Result<ExprId, EvalError> {
+    let [a, b, c] = srcs.map(|src| registers.read_src(arena, lane, src));
+    let (a, b, c) = (a?, b?, c?);
+
+    // Integer operations need concrete words: a symbolic value is a float, without known bits.
+    concrete_words(arena, lane, [a, b, c])?;
+    Ok(match op {
+        TernaryOp::LShlOr32 => {
+            let shifted = shl32(arena, a, b);
+            arena.bit_or(B32, shifted, c)
+        }
+        TernaryOp::AndOr32 => {
+            let masked = arena.bit_and(B32, a, b);
+            arena.bit_or(B32, masked, c)
+        }
+        TernaryOp::BfeI32 => {
+            fold_concrete_words(arena, lane, [a, b, c], |[a, b, c]| bfe_i32(a, b, c))?
+        }
+    })
+}
+
 /// Read concrete words, rejecting operands whose bit patterns are unknown.
 fn concrete_words<const N: usize>(
     arena: &ExprArena,
@@ -43,6 +71,30 @@ fn concrete_words<const N: usize>(
         *word = concrete_word(arena, value).ok_or(EvalError::SymbolicWord { lane })?;
     }
     Ok(words)
+}
+
+/// Evaluate `op` on concrete words and store the result in the expression arena.
+fn fold_concrete_words<const N: usize>(
+    arena: &mut ExprArena,
+    lane: usize,
+    values: [ExprId; N],
+    op: impl FnOnce([u32; N]) -> u32,
+) -> Result<ExprId, EvalError> {
+    let words = concrete_words(arena, lane, values)?;
+    Ok(arena.int(i64::from(op(words))))
+}
+
+/// The `width`-bit field of `value` at bit `offset`, sign-extended, as LLVM 21.1.8's
+/// `constantFoldBFE` computes it: a field past bit 31 is the arithmetic shift.
+fn bfe_i32(value: u32, offset: u32, width: u32) -> u32 {
+    let (offset, width) = (offset & 31, width & 31);
+    if width == 0 {
+        0
+    } else if offset + width < 32 {
+        (((value << (32 - offset - width)) as i32) >> (32 - width)) as u32
+    } else {
+        ((value as i32) >> offset) as u32
+    }
 }
 
 /// The low 32 bits of a concrete integer result.
@@ -119,6 +171,43 @@ mod tests {
         assert_eq!(shifted(0x8000_0010, 34), Some(0x2000_0004));
         assert_eq!(shifted(0x8000_0010, 32), Some(0x8000_0010));
         assert_eq!(shifted(0x8000_0000, 31), Some(1));
+    }
+
+    /// `op` of three constant sources in one lane.
+    fn ternary_op(arena: &mut ExprArena, op: TernaryOp, srcs: [u32; 3]) -> Option<i64> {
+        let registers = WaveRegisters::default();
+        let srcs = srcs.map(Vop3Src::Inline);
+        let result = evaluate_ternary_op(arena, &registers, 3, op, srcs).unwrap();
+        arena.as_int_const(result)
+    }
+
+    #[test]
+    fn shifts_or_masks_a_word_then_ors_another() {
+        let mut arena = ExprArena::new();
+        let mut of = |op, srcs| ternary_op(&mut arena, op, srcs);
+
+        // A shift uses its count's low five bits: 33 shifts by one.
+        assert_eq!(of(TernaryOp::LShlOr32, [3, 4, 5]), Some(0x35));
+        assert_eq!(of(TernaryOp::LShlOr32, [0x8000_0001, 33, 4]), Some(6));
+        assert_eq!(of(TernaryOp::AndOr32, [0xff, 0x0f, 0x100]), Some(0x10f));
+    }
+
+    #[test]
+    fn extracts_a_signed_bit_field() {
+        let mut arena = ExprArena::new();
+        let mut field = |srcs| ternary_op(&mut arena, TernaryOp::BfeI32, srcs);
+
+        // The field's top bit is its sign: a field of one bit is 0 or -1.
+        assert_eq!(field([0x1234_5f78, 8, 4]), Some(0xffff_ffff));
+        assert_eq!(field([0x1234_5778, 8, 4]), Some(7));
+        assert_eq!(field([0x10, 4, 1]), Some(0xffff_ffff));
+        assert_eq!(field([0xef, 4, 1]), Some(0));
+        // A field past bit 31 is filled with the word's sign.
+        assert_eq!(field([0x8000_0000, 28, 8]), Some(0xffff_fff8));
+        assert_eq!(field([0x7000_0000, 28, 8]), Some(7));
+        // The offset and the width use their low five bits, so a width of 32 is 0.
+        assert_eq!(field([0x1234_5f78, 40, 36]), Some(0xffff_ffff));
+        assert_eq!(field([0x1234_5f78, 8, 32]), Some(0));
     }
 
     #[test]

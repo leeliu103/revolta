@@ -8,7 +8,7 @@ use revolta_graph::{EventGraph, GraphBuilder, Provenance};
 use crate::ir::{InstrId, LoweredInstr, LoweredKernel};
 
 use super::EvalError;
-use super::arithm::evaluate_bin_op;
+use super::arithm::{evaluate_bin_op, evaluate_ternary_op};
 use super::global::{ArrayDef, GlobalMemory};
 use super::launch::{WorkgroupLaunch, initialize_waves};
 use super::scalar::KernargBuffer;
@@ -111,6 +111,7 @@ impl<'a> Interpreter<'a> {
             // Every other instruction computes register values or accesses global memory.
             LoweredInstr::ScalarLoad { .. }
             | LoweredInstr::BinOp { .. }
+            | LoweredInstr::TernaryOp { .. }
             | LoweredInstr::GlobalLoad { .. }
             | LoweredInstr::GlobalStore { .. } => self.execute_value(wave, instruction)?,
         }
@@ -123,6 +124,7 @@ impl<'a> Interpreter<'a> {
         match instruction {
             LoweredInstr::ScalarLoad { .. } => self.execute_scalar(wave, instruction),
             LoweredInstr::BinOp { .. }
+            | LoweredInstr::TernaryOp { .. }
             | LoweredInstr::GlobalLoad { .. }
             | LoweredInstr::GlobalStore { .. } => {
                 for lane in 0..LANES {
@@ -162,6 +164,10 @@ impl<'a> Interpreter<'a> {
                 src1,
             } => {
                 let result = evaluate_bin_op(&mut self.arena, registers, lane, *op, *src0, *src1)?;
+                registers.write_vgpr(lane, *dst, result)
+            }
+            LoweredInstr::TernaryOp { op, dst, srcs } => {
+                let result = evaluate_ternary_op(&mut self.arena, registers, lane, *op, *srcs)?;
                 registers.write_vgpr(lane, *dst, result)
             }
             LoweredInstr::GlobalLoad { dst, address } => {

@@ -135,6 +135,9 @@ fn lower_instruction(instruction: &Instruction) -> Result<LoweredInstr, &'static
         ("v_xor_b32_e32", operands) => lower_bin_op(ir::BinOp::Xor32, operands),
         ("v_lshlrev_b32_e32", operands) => lower_bin_op(ir::BinOp::LShlRev32, operands),
         ("v_lshrrev_b32_e32", operands) => lower_bin_op(ir::BinOp::LShrRev32, operands),
+        ("v_lshl_or_b32", operands) => lower_ternary_op(ir::TernaryOp::LShlOr32, operands),
+        ("v_and_or_b32", operands) => lower_ternary_op(ir::TernaryOp::AndOr32, operands),
+        ("v_bfe_i32", operands) => lower_ternary_op(ir::TernaryOp::BfeI32, operands),
         ("global_load_b32", [dst, vaddr, saddr]) => Ok(GlobalLoad {
             dst: GlobalLoadDst::B32(vgpr(dst).ok_or("expected one destination VGPR")?),
             address: global_address(vaddr, saddr)?,
@@ -262,6 +265,23 @@ fn lower_bin_op(op: ir::BinOp, operands: &[Operand]) -> Result<LoweredInstr, &'s
         dst: vgpr(dst).ok_or("expected one destination VGPR")?,
         src0: vop3_src(src0).ok_or("expected a VGPR, an SGPR or a constant first source")?,
         src1: vop3_src(src1).ok_or("expected a VGPR, an SGPR or a constant second source")?,
+    })
+}
+
+/// From GFX10 on, a VOP3 source is a register, an inline constant or a 32-bit literal.
+fn lower_ternary_op(op: ir::TernaryOp, operands: &[Operand]) -> Result<LoweredInstr, &'static str> {
+    let [dst, src0, src1, src2] = operands else {
+        return Err("unsupported operand count");
+    };
+    let srcs = [
+        vop3_src(src0).ok_or("expected a VGPR, an SGPR or a constant first source")?,
+        vop3_src(src1).ok_or("expected a VGPR, an SGPR or a constant second source")?,
+        vop3_src(src2).ok_or("expected a VGPR, an SGPR or a constant third source")?,
+    ];
+    Ok(LoweredInstr::TernaryOp {
+        op,
+        dst: vgpr(dst).ok_or("expected one destination VGPR")?,
+        srcs,
     })
 }
 
@@ -548,6 +568,35 @@ mod tests {
         let two_sources = instruction_error(&with("s_abs_i32 s9, s15, s14"));
         let count = "unsupported operand count";
         assert_eq!(two_sources, (1, "s_abs_i32".into(), count));
+    }
+
+    #[test]
+    fn lowers_a_vector_operation_of_three_sources() {
+        let with = |line: &str| COPY.replace("v_lshlrev_b32_e32 v0, 2, v0", line);
+        let lowered = |line: &str| lower(&with(line)).unwrap().instructions.as_slice()[1].clone();
+
+        // Each source is a register, an inline constant or a literal.
+        let and_or = TernaryOp {
+            op: ir::TernaryOp::AndOr32,
+            dst: Vgpr(1),
+            srcs: [
+                Vop3Src::Inline(0xe0),
+                Vop3Src::Sgpr(Sgpr(3)),
+                Vop3Src::Vgpr(Vgpr(1)),
+            ],
+        };
+        assert_eq!(lowered("v_and_or_b32 v1, 0xe0, s3, v1"), and_or);
+
+        let op = |line: &str| match lowered(line) {
+            TernaryOp { op, .. } => op,
+            other => panic!("expected an operation of three sources, not {other:?}"),
+        };
+        assert_eq!(op("v_lshl_or_b32 v160, v1, 7, v3"), ir::TernaryOp::LShlOr32);
+        assert_eq!(op("v_bfe_i32 v0, v0, 4, 1"), ir::TernaryOp::BfeI32);
+
+        let two_sources = instruction_error(&with("v_bfe_i32 v0, v0, 4"));
+        let count = "unsupported operand count";
+        assert_eq!(two_sources, (1, "v_bfe_i32".into(), count));
     }
 
     #[test]
