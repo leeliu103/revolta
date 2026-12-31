@@ -52,7 +52,8 @@ fn signed_integer(text: &str) -> Option<i64> {
     }
 }
 
-/// Parse a register, register range, integer, memory offset, modifier, or branch target.
+/// Parse a register, register half, register range, integer, memory offset, modifier, or
+/// branch target.
 fn operand(text: &str) -> Option<Operand> {
     if let Some(value) = signed_integer(text) {
         return Some(Operand::Imm(value));
@@ -62,6 +63,12 @@ fn operand(text: &str) -> Option<Operand> {
     }
     if text.starts_with(".L") {
         return Some(Operand::Label(text.into()));
+    }
+    if let Some(index) = text.strip_prefix('v').and_then(|v| v.strip_suffix(".l")) {
+        return index.parse().ok().map(Operand::LowHalf);
+    }
+    if let Some(index) = text.strip_prefix('v').and_then(|v| v.strip_suffix(".h")) {
+        return index.parse().ok().map(Operand::HighHalf);
     }
     if text == "null" {
         return Some(Operand::Null);
@@ -290,6 +297,14 @@ mod tests {
 
         let operands = [vgpr(1), Operand::Ttmp(9)];
         assert_eq!(kernel.instructions[1], instr("v_mov_b32_e32", &operands));
+    }
+
+    #[test]
+    fn parses_the_halves_of_a_vgpr() {
+        assert_eq!(operand("v32.l"), Some(Operand::LowHalf(32)));
+        assert_eq!(operand("v32.h"), Some(Operand::HighHalf(32)));
+        assert_eq!(operand("s32.l"), None);
+        assert_eq!(operand("v[2:3].l"), None);
     }
 
     #[test]

@@ -154,6 +154,7 @@ impl<'a> Interpreter<'a> {
             LoweredInstr::ScalarLoad { .. }
             | LoweredInstr::BinOp { .. }
             | LoweredInstr::UnaryOp { .. }
+            | LoweredInstr::CvtF16F32 { .. }
             | LoweredInstr::TernaryOp { .. }
             | LoweredInstr::Dual { .. }
             | LoweredInstr::Wmma16x16x16F16 { .. }
@@ -192,6 +193,7 @@ impl<'a> Interpreter<'a> {
             ),
             LoweredInstr::BinOp { .. }
             | LoweredInstr::UnaryOp { .. }
+            | LoweredInstr::CvtF16F32 { .. }
             | LoweredInstr::TernaryOp { .. }
             | LoweredInstr::Dual { .. }
             | LoweredInstr::GlobalLoad { .. }
@@ -250,6 +252,11 @@ impl<'a> Interpreter<'a> {
             LoweredInstr::UnaryOp { op, dst, src } => {
                 let result = evaluate_unary_op(&mut self.arena, registers, lane, *op, *src)?;
                 registers.write_vgpr(lane, *dst, result)
+            }
+            LoweredInstr::CvtF16F32 { dst, half, src } => {
+                // The conversion is taken exactly, as floats are exact reals in Revolta.
+                let value = registers.read_f32(&mut self.arena, lane, *src)?;
+                registers.write_f16_half(&mut self.arena, lane, *dst, *half, value)
             }
             LoweredInstr::TernaryOp { op, dst, srcs } => {
                 let result = evaluate_ternary_op(&mut self.arena, registers, lane, *op, *srcs)?;
@@ -469,6 +476,33 @@ mod tests {
             error: halves,
         };
         assert_eq!(run_on(&whole, &f16).0, aborted);
+    }
+
+    #[test]
+    fn a_conversion_to_f16_writes_one_half_of_its_register() {
+        // Work-item i reads the f32 `in[i]` and stores a word of two f16 elements.
+        let ([input, _], [_, output]) = (arrays(64), f16_arrays(128));
+        let arrays = [input, output];
+        let run = |lines: &[&str]| {
+            let store = "global_store_b32 v0, v1, s[2:3]";
+            let lines = [lines, &[store]].concat().join("\n\t");
+            run_on(&COPY.replace(store, &lines), &arrays).1
+        };
+        let stored = |low: &dyn Fn(u64) -> String, high: &dyn Fn(u64) -> String| -> Vec<_> {
+            (0..64)
+                .flat_map(|i| [(2 * i, low(i)), (2 * i + 1, high(i))])
+                .collect()
+        };
+        let element = |i: u64| format!("in[{i}]");
+        let copy = "v_mov_b32_e32 v2, v1";
+        let (low, high) = ("v_cvt_f16_f32_e32 v1.l, v1", "v_cvt_f16_f32_e32 v1.h, v2");
+
+        assert_eq!(run(&[copy, low, high]), stored(&element, &element));
+        // The high half of an f32 whose low half was converted has unknown bits.
+        assert_eq!(run(&[low]), stored(&element, &|_| "undefined".into()));
+        // The low half of the word 0x3c004000 is the f16 2.
+        let word = "v_mov_b32_e32 v1, 0x3c004000";
+        assert_eq!(run(&[copy, word, high]), stored(&|_| "2".into(), &element));
     }
 
     /// The copy kernel with a buffer resource over the first `records` bytes of `in` in

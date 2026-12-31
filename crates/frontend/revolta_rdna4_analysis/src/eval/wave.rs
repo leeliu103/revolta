@@ -8,7 +8,7 @@ use revolta_expr::arithmetic::encoding::{self, FloatFormat};
 use revolta_expr::symbolic_full::{ExprArena, ExprId, IntegerRounding, Signedness, Type, Width};
 use revolta_graph::AsyncOpId;
 
-use crate::ir::{GlobalAddress, InstrId, Sgpr, Vgpr, Vop3Src};
+use crate::ir::{GlobalAddress, InstrId, Sgpr, Vgpr, Vop3Src, WordHalf};
 
 use super::EvalError;
 use super::global::GlobalMemory;
@@ -374,6 +374,31 @@ impl WaveRegisters {
             let word_address = start.checked_add(4 * i).ok_or(EvalError::AddressOverflow)?;
             global.store_dword(word_address, self.read_vgpr_word(lane, reg)?, arena)?;
         }
+        Ok(())
+    }
+
+    /// Write one f16 half of a vector register in one lane. The other half stays; it is
+    /// undefined when the register holds no two f16 halves, as the bits of a symbolic f32 are
+    /// unknown: an error only if it reaches an output.
+    pub(super) fn write_f16_half(
+        &mut self,
+        arena: &mut ExprArena,
+        lane: usize,
+        reg: Vgpr,
+        half: WordHalf,
+        value: ExprId,
+    ) -> Result<(), EvalError> {
+        self.check_vector_destination(lane, reg)?;
+        let kept = match self.vector[lane].values[usize::from(reg.0)] {
+            RegValue::Ready(word) => word.f16_halves(arena),
+            RegValue::Pending(_) | RegValue::Uninitialized => None,
+        };
+        let [low, high] = kept.unwrap_or_else(|| [arena.undefined(), arena.undefined()]);
+        let word = match half {
+            WordHalf::Low => Word::F16 { low: value, high },
+            WordHalf::High => Word::F16 { low, high: value },
+        };
+        self.vector[lane].values[usize::from(reg.0)] = RegValue::Ready(word);
         Ok(())
     }
 

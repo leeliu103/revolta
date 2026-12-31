@@ -251,6 +251,13 @@ pub enum BinOp {
     AddU32,
 }
 
+/// A 16-bit half of a 32-bit word.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WordHalf {
+    Low,
+    High,
+}
+
 /// A VOP1 operation of one source, which reads it as a word.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UnaryOp {
@@ -363,6 +370,12 @@ pub enum LoweredInstr {
         dst: Vgpr,
         src: Vop3Src,
     },
+    /// The f32 `src` as an f16 in one half of `dst` in each lane; the other half stays.
+    CvtF16F32 {
+        dst: Vgpr,
+        half: WordHalf,
+        src: Vgpr,
+    },
     /// `dst = op(src0, src1, src2)` in each lane.
     TernaryOp {
         op: TernaryOp,
@@ -439,6 +452,7 @@ impl LoweredInstr {
             Self::CondBranch { .. } => "s_cbranch",
             Self::BinOp { .. } => "vector op",
             Self::UnaryOp { .. } => "vector op (1 source)",
+            Self::CvtF16F32 { .. } => "v_cvt_f16_f32",
             Self::TernaryOp { .. } => "vector op (3 sources)",
             Self::Dual { .. } => "vector op (dual)",
             Self::Wmma16x16x16F16 { .. } => "v_wmma_f32_16x16x16_f16",

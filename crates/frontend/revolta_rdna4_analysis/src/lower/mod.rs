@@ -10,7 +10,7 @@ use crate::frontend::ast::{Instruction, Kernel, Operand, RegFile};
 use crate::ir::{
     self, BranchCondition, BufferAddress, BufferImmOffset, BufferLoadDst, DsLoadDst, DsStoreData,
     DualHalf, GlobalAddress, GlobalLoadDst, GlobalStoreSrc, InstrId, LoweredInstr, LoweredKernel,
-    ScalarCmpOp, ScalarLoadDst, ScalarSrc, ScalarSrc64, Sgpr, Vgpr, Vop3Src,
+    ScalarCmpOp, ScalarLoadDst, ScalarSrc, ScalarSrc64, Sgpr, Vgpr, Vop3Src, WordHalf,
 };
 
 #[derive(Debug, PartialEq, Eq)]
@@ -173,6 +173,15 @@ fn lower_instruction(
         ("v_lshrrev_b32_e32", operands) => lower_bin_op(ir::BinOp::LShrRev32, operands),
         ("v_add_nc_u32_e32", operands) => lower_bin_op(ir::BinOp::AddU32, operands),
         ("v_mov_b32_e32", operands) => lower_unary_op(ir::UnaryOp::Mov32, operands),
+        ("v_cvt_f16_f32_e32", [dst, src]) => {
+            let (dst, half) =
+                vgpr_half(dst).ok_or("expected the low or high half of a VGPR below v128")?;
+            Ok(CvtF16F32 {
+                dst,
+                half,
+                src: vgpr(src).ok_or("expected one source VGPR")?,
+            })
+        }
         ("v_lshl_or_b32", operands) => lower_ternary_op(ir::TernaryOp::LShlOr32, operands),
         ("v_and_or_b32", operands) => lower_ternary_op(ir::TernaryOp::AndOr32, operands),
         ("v_bfe_i32", operands) => lower_ternary_op(ir::TernaryOp::BfeI32, operands),
@@ -253,6 +262,7 @@ fn lower_instruction(
             | "global_store_b32"
             | "buffer_load_b128"
             | "v_wmma_f32_16x16x16_f16"
+            | "v_cvt_f16_f32_e32"
             | "ds_store_b128"
             | "ds_load_b128"
             | "s_wait_loadcnt"
@@ -604,6 +614,17 @@ fn vgpr(operand: &Operand) -> Option<Vgpr> {
     }
 }
 
+/// A 16-bit register of a VOP1 encoding: either half of v0 to v127.
+fn vgpr_half(operand: &Operand) -> Option<(Vgpr, WordHalf)> {
+    let (index, half) = match *operand {
+        Operand::LowHalf(index) => (index, WordHalf::Low),
+        Operand::HighHalf(index) => (index, WordHalf::High),
+        _ => return None,
+    };
+    let index = u8::try_from(index).ok().filter(|index| *index < 128)?;
+    Some((Vgpr(index), half))
+}
+
 /// A matrix multiply's result is early-clobbered (LLVM's `WMMAInstGFX12`), so an A or B source
 /// must not overlap it.
 fn wmma_src(dst: [Vgpr; 8], src: [Vgpr; 4]) -> Result<[Vgpr; 4], &'static str> {
@@ -794,6 +815,29 @@ mod tests {
             instruction_error(&with("global_load_b32 v1, v0", "global_load_b32 v1")),
             (3, "global_load_b32".into(), "unsupported operand count")
         );
+    }
+
+    #[test]
+    fn lowers_a_conversion_into_a_register_half() {
+        let with = |line: &str| COPY.replace("v_lshlrev_b32_e32 v0, 2, v0", line);
+        let lowered = |line: &str| lower(&with(line)).unwrap().instructions.as_slice()[1].clone();
+        let into = |dst, half, src| CvtF16F32 {
+            dst: Vgpr(dst),
+            half,
+            src: Vgpr(src),
+        };
+
+        let low = into(8, ir::WordHalf::Low, 8);
+        assert_eq!(lowered("v_cvt_f16_f32_e32 v8.l, v8"), low);
+        let high = into(8, ir::WordHalf::High, 9);
+        assert_eq!(lowered("v_cvt_f16_f32_e32 v8.h, v9"), high);
+
+        // The encoding addresses the halves of v0 to v127 only.
+        let reason = "expected the low or high half of a VGPR below v128";
+        let beyond = instruction_error(&with("v_cvt_f16_f32_e32 v128.l, v9"));
+        assert_eq!(beyond, (1, "v_cvt_f16_f32_e32".into(), reason));
+        let whole = instruction_error(&with("v_cvt_f16_f32_e32 v8, v9"));
+        assert_eq!(whole, (1, "v_cvt_f16_f32_e32".into(), reason));
     }
 
     #[test]

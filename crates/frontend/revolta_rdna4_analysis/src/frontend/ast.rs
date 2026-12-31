@@ -38,6 +38,10 @@ pub enum Operand {
         first: u32,
         last: u32,
     },
+    /// The low 16 bits of one VGPR, written `v3.l`.
+    LowHalf(u32),
+    /// The high 16 bits of one VGPR, written `v3.h`.
+    HighHalf(u32),
     /// A trap temporary register, `ttmp0` to `ttmp15`.
     Ttmp(u8),
     /// The `null` register: it reads as zero, and what an instruction writes to it is discarded.
