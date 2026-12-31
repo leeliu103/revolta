@@ -452,6 +452,8 @@ pub enum LoweredInstr {
     BarrierWait,
     /// A hint to the hardware or a wait for a hazard, which execution does not model.
     Nop,
+    /// `s_sendmsg sendmsg(MSG_DEALLOC_VGPRS)`: the wave gives up its VGPRs, and may only end.
+    DeallocVgprs,
     EndPgm,
 }
 
@@ -485,6 +487,7 @@ impl LoweredInstr {
             Self::BarrierSignal => "s_barrier_signal",
             Self::BarrierWait => "s_barrier_wait",
             Self::Nop => "s_nop",
+            Self::DeallocVgprs => "s_sendmsg",
             Self::EndPgm => "s_endpgm",
         }
     }

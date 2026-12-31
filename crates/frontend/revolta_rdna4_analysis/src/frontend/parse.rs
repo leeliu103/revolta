@@ -52,8 +52,8 @@ fn signed_integer(text: &str) -> Option<i64> {
     }
 }
 
-/// Parse a register, register half, register range, integer, memory offset, modifier, or
-/// branch target.
+/// Parse a register, register half, register range, integer, memory offset, modifier, branch
+/// target, or message.
 fn operand(text: &str) -> Option<Operand> {
     if let Some(value) = signed_integer(text) {
         return Some(Operand::Imm(value));
@@ -75,6 +75,9 @@ fn operand(text: &str) -> Option<Operand> {
     }
     if text == "offen" {
         return Some(Operand::Offen);
+    }
+    if text == "sendmsg(MSG_DEALLOC_VGPRS)" {
+        return Some(Operand::DeallocVgprs);
     }
     if let Some(index) = text.strip_prefix("ttmp") {
         let index = index.parse().ok().filter(|index| *index < 16)?;
@@ -297,6 +300,13 @@ mod tests {
 
         let operands = [vgpr(1), Operand::Ttmp(9)];
         assert_eq!(kernel.instructions[1], instr("v_mov_b32_e32", &operands));
+    }
+
+    #[test]
+    fn parses_the_message_that_deallocates_the_vgprs() {
+        let message = operand("sendmsg(MSG_DEALLOC_VGPRS)");
+        assert_eq!(message, Some(Operand::DeallocVgprs));
+        assert_eq!(operand("sendmsg(MSG_INTERRUPT)"), None);
     }
 
     #[test]

@@ -137,6 +137,12 @@ impl<'a> Interpreter<'a> {
                     next = *target;
                 }
             }
+            // A wave that gave up its VGPRs may only end (RDNA 4 guide 3.3.2.1).
+            LoweredInstr::DeallocVgprs => {
+                if kernel.instructions.get(next) != Some(&LoweredInstr::EndPgm) {
+                    return Err(EvalError::RunsOnAfterDeallocVgprs);
+                }
+            }
             LoweredInstr::MovScalar32 { .. }
             | LoweredInstr::ScalarOp32 { .. }
             | LoweredInstr::ScalarUnary32 { .. }
@@ -229,6 +235,7 @@ impl<'a> Interpreter<'a> {
             | LoweredInstr::CondBranch { .. }
             | LoweredInstr::WaitCnt { .. }
             | LoweredInstr::Nop
+            | LoweredInstr::DeallocVgprs
             | LoweredInstr::EndPgm => Err(EvalError::UnsupportedInstruction),
         }
     }
@@ -646,6 +653,23 @@ mod tests {
             let hinted = COPY.replace(load, &format!("{hint}\n\t{load}"));
             assert_eq!(run_kernel(&hinted, 64), run_kernel(COPY, 64), "{hint}");
         }
+    }
+
+    #[test]
+    fn a_wave_that_deallocated_its_vgprs_may_only_end() {
+        let message = "s_sendmsg sendmsg(MSG_DEALLOC_VGPRS)";
+        // The GEMM's end: the message between the last store and `s_endpgm`.
+        let ended = COPY.replace("s_endpgm", &format!("{message}\n\ts_endpgm"));
+        assert_eq!(run_kernel(&ended, 64), run_kernel(COPY, 64));
+
+        let store = "global_store_b32 v0, v1, s[2:3]";
+        let early = COPY.replace(store, &format!("{message}\n\t{store}"));
+        let aborted = Terminal::Aborted {
+            wave: WaveId(0),
+            pc: InstrId(5),
+            error: EvalError::RunsOnAfterDeallocVgprs,
+        };
+        assert_eq!(run_kernel(&early, 64).0, aborted);
     }
 
     #[test]

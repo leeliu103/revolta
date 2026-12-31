@@ -54,4 +54,7 @@ pub enum Operand {
     Offen,
     /// A branch target.
     Label(String),
+    /// The message of `s_sendmsg` that gives up the wave's VGPRs, written
+    /// `sendmsg(MSG_DEALLOC_VGPRS)`.
+    DeallocVgprs,
 }

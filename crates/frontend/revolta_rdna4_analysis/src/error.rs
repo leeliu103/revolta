@@ -46,6 +46,7 @@ pub enum EvalError {
     BarrierMisuse(BarrierMisuse),
     UnsupportedInstruction,
     MissingEndPgm,
+    RunsOnAfterDeallocVgprs,
     Launch { message: String },
 }
 
@@ -186,6 +187,12 @@ impl fmt::Display for EvalError {
                 write!(
                     f,
                     "execution ran past the last instruction without s_endpgm"
+                )
+            }
+            Self::RunsOnAfterDeallocVgprs => {
+                write!(
+                    f,
+                    "the wave deallocated its VGPRs and runs on: only s_endpgm may follow"
                 )
             }
             Self::Launch { message } => write!(f, "invalid launch: {message}"),

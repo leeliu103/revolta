@@ -255,6 +255,8 @@ fn lower_instruction(
             immediate(wait_states, 15).ok_or("expected a wait count from 0 to 15")?;
             Ok(Nop)
         }
+        ("s_sendmsg", [Operand::DeallocVgprs]) => Ok(DeallocVgprs),
+        ("s_sendmsg", [_]) => Err("expected sendmsg(MSG_DEALLOC_VGPRS)"),
         ("s_endpgm", []) => Ok(EndPgm),
         (
             "s_load_b64"
@@ -282,6 +284,7 @@ fn lower_instruction(
             | "s_barrier_wait"
             | "s_clause"
             | "s_nop"
+            | "s_sendmsg"
             | "s_endpgm",
             _,
         ) => Err("unsupported operand count"),
@@ -1106,6 +1109,18 @@ mod tests {
             error("s_barrier"),
             (1, "s_barrier".into(), "unsupported instruction")
         );
+    }
+
+    #[test]
+    fn lowers_the_message_that_deallocates_the_vgprs() {
+        let with = |line: &str| COPY.replace("s_endpgm", &format!("{line}\n\ts_endpgm"));
+
+        let kernel = lower(&with("s_sendmsg sendmsg(MSG_DEALLOC_VGPRS)")).unwrap();
+        assert_eq!(kernel.instructions.as_slice()[6..], [DeallocVgprs, EndPgm]);
+
+        let message = "expected sendmsg(MSG_DEALLOC_VGPRS)";
+        let interrupt = instruction_error(&with("s_sendmsg 1"));
+        assert_eq!(interrupt, (6, "s_sendmsg".into(), message));
     }
 
     #[test]
