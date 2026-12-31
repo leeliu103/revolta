@@ -47,8 +47,8 @@ pub struct AnalysisResult {
     /// Written output values; absent if execution aborted.
     pub symbolic_outputs: Option<FullOutputs>,
     /// The execution's event graph, one thread per wave: its LDS accesses as DS operations that
-    /// `s_wait_dscnt` completes, its signals to and waits on the workgroup barrier and its
-    /// exits. Global memory accesses are not recorded.
+    /// `s_wait_dscnt` completes, its stores to global memory as operations no wait completes,
+    /// its barrier signals and waits and its exits. Loads from global memory are not recorded.
     pub graph: EventGraph,
 }
 
@@ -179,12 +179,17 @@ mod tests {
     }
 
     #[test]
-    fn the_graph_records_the_exit_of_each_wave() {
+    fn the_graph_records_the_store_and_the_exit_of_each_wave() {
         let result = analyze_copy(COPY, 0x3000).unwrap();
-        let exits = "e0 t0 pc6 exit\ne1 t1 pc6 exit\nterminal completed";
+        let dump = result.graph.dump();
 
+        // One write per lane, the second wave's from element 32 on; no wait completes a store.
+        let issue = "op a1 store issuer=t1 pc5 issue=e34 complete=- tracking=[] effects=32";
         assert_eq!(result.graph.threads(), 2);
-        assert!(result.graph.dump().contains(exits));
+        assert!(dump.contains(issue));
+        assert!(dump.contains("e35 a1 pc5 write ordinary global by t1 [0x3080,+4)"));
+        assert!(dump.contains("e33 t0 pc6 exit"));
+        assert!(dump.contains("e67 t1 pc6 exit\nterminal completed"));
     }
 
     #[test]

@@ -360,21 +360,21 @@ impl WaveRegisters {
         }
     }
 
-    /// Store the word of each register of `src` to consecutive addresses.
-    pub(super) fn global_store(
+    /// The word of each register of `src` with its address, the addresses consecutive.
+    pub(super) fn global_store_words(
         &self,
-        arena: &mut ExprArena,
-        global: &mut GlobalMemory,
+        arena: &ExprArena,
         lane: usize,
         src: &[Vgpr],
         address: GlobalAddress,
-    ) -> Result<(), EvalError> {
+    ) -> Result<Vec<(u64, Word)>, EvalError> {
         let start = self.global_address(arena, lane, address)?;
+        let mut words = Vec::with_capacity(src.len());
         for (i, &reg) in (0u64..).zip(src) {
             let word_address = start.checked_add(4 * i).ok_or(EvalError::AddressOverflow)?;
-            global.store_dword(word_address, self.read_vgpr_word(lane, reg)?, arena)?;
+            words.push((word_address, self.read_vgpr_word(lane, reg)?));
         }
-        Ok(())
+        Ok(words)
     }
 
     /// Write one f16 half of a vector register in one lane. The other half stays; it is

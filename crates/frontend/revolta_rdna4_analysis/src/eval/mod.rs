@@ -11,6 +11,7 @@ mod launch;
 mod lds;
 mod record;
 mod scalar;
+mod store;
 mod wave;
 mod wmma;
 mod word;

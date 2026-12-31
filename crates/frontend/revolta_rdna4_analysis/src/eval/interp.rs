@@ -158,7 +158,10 @@ impl<'a> Interpreter<'a> {
             LoweredInstr::DsStore { .. } | LoweredInstr::DsLoad { .. } => {
                 self.execute_ds(wave, pc, instruction)?;
             }
-            // Every other instruction computes register values or accesses global memory.
+            LoweredInstr::GlobalStore { .. } | LoweredInstr::BufferStore { .. } => {
+                self.execute_store(wave, pc, instruction)?;
+            }
+            // Every other instruction computes register values or loads from memory.
             LoweredInstr::ScalarLoad { .. }
             | LoweredInstr::BinOp { .. }
             | LoweredInstr::UnaryOp { .. }
@@ -167,9 +170,7 @@ impl<'a> Interpreter<'a> {
             | LoweredInstr::Dual { .. }
             | LoweredInstr::Wmma16x16x16F16 { .. }
             | LoweredInstr::GlobalLoad { .. }
-            | LoweredInstr::GlobalStore { .. }
-            | LoweredInstr::BufferLoad { .. }
-            | LoweredInstr::BufferStore { .. } => self.execute_value(wave, instruction)?,
+            | LoweredInstr::BufferLoad { .. } => self.execute_value(wave, instruction)?,
         }
         self.waves[wave].pc = next;
         Ok(())
@@ -206,9 +207,7 @@ impl<'a> Interpreter<'a> {
             | LoweredInstr::TernaryOp { .. }
             | LoweredInstr::Dual { .. }
             | LoweredInstr::GlobalLoad { .. }
-            | LoweredInstr::GlobalStore { .. }
-            | LoweredInstr::BufferLoad { .. }
-            | LoweredInstr::BufferStore { .. } => {
+            | LoweredInstr::BufferLoad { .. } => {
                 for lane in 0..LANES {
                     self.execute_lane(wave, lane, instruction)?;
                 }
@@ -232,6 +231,8 @@ impl<'a> Interpreter<'a> {
             | LoweredInstr::ScalarCmp { .. }
             | LoweredInstr::DsStore { .. }
             | LoweredInstr::DsLoad { .. }
+            | LoweredInstr::GlobalStore { .. }
+            | LoweredInstr::BufferStore { .. }
             | LoweredInstr::BarrierSignal
             | LoweredInstr::BarrierWait
             | LoweredInstr::CondBranch { .. }
@@ -284,18 +285,8 @@ impl<'a> Interpreter<'a> {
             LoweredInstr::GlobalLoad { dst, address } => {
                 registers.global_load(&mut self.arena, &self.global, lane, dst.regs(), *address)
             }
-            LoweredInstr::GlobalStore { src, address } => registers.global_store(
-                &mut self.arena,
-                &mut self.global,
-                lane,
-                &src.regs(),
-                *address,
-            ),
             LoweredInstr::BufferLoad { dst, address } => {
                 self.buffer_load(wave, lane, *address, dst.regs())
-            }
-            LoweredInstr::BufferStore { src, address } => {
-                self.buffer_store(wave, lane, *address, src.regs())
             }
             _ => Err(EvalError::UnsupportedInstruction),
         }
@@ -409,6 +400,9 @@ mod tests {
             .iter()
             .try_for_each(|&step| match &instructions[step] {
                 wait @ LoweredInstr::WaitCnt { .. } => interp.execute_scalar(WAVE, wait),
+                store @ LoweredInstr::GlobalStore { .. } => {
+                    interp.execute_store(WAVE, InstrId(step as u32), store)
+                }
                 instruction => interp.execute_value(WAVE, instruction),
             })
     }

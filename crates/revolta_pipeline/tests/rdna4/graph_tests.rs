@@ -1,8 +1,9 @@
 //! RDNA 4 kernels' event graphs through the graph branch. Each wave is a graph thread; each DS
 //! instruction is an async operation that branches off its wave at issue and joins it at the
-//! wait on `dscnt` that completes it; each barrier phase gathers the waves' signals into a
-//! generation that their waits resume from. Race-free kernels must conclude `Verified`, and
-//! racy ones must fail the memory-conflict check with the expected pair of accesses.
+//! wait on `dscnt` that completes it; each store to global memory is an async operation that
+//! no wait joins; each barrier phase gathers the waves' signals into a generation that their
+//! waits resume from. Race-free kernels must conclude `Verified`, and racy ones must fail the
+//! memory-conflict check with the expected pair of accesses.
 
 use crate::common;
 
@@ -135,4 +136,23 @@ fn a_wave_loads_what_it_stored_without_a_wait_between() {
 
     let run = run_exchange(&[store, load, done, read]);
     assert_eq!(first_output(run), "in[0]");
+}
+
+// Test that a store to global memory races every other store to its word, as no wait
+// completes a store: the store of another wave and, stricter than gfx1201, which keeps a
+// wave's stores to one address in order, the store of its own wave.
+#[test]
+fn a_store_races_every_other_store_to_its_word() {
+    let store = "global_store_b32 v0, v1, s[2:3]";
+    let stores = |lines: &[&str]| {
+        let source = rdna4_fixture!("success/copy").replace(store, &lines.join("\n\t"));
+        let run = run_copy(&source);
+        races(&run, ConflictKind::WriteWrite, Space::Global, "store")
+    };
+
+    // v2 is the offset of the lane's word in the second wave, which stores that word too.
+    let other = "v_or_b32_e32 v2, 128, v0\n\tglobal_store_b32 v2, v1, s[2:3]";
+    assert_eq!(stores(&[other, store]), [(0, 1), (1, 1)]);
+
+    assert_eq!(stores(&[store, store]), [(0, 0), (1, 1)]);
 }

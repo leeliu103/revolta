@@ -4,7 +4,7 @@
 use revolta_graph::{
     ArrivalOrdering, AsyncOpId, ContributionKind, Effect, Footprint, GenerationCounter,
     GenerationEvidence, GenerationId, GenerationKind, GroupWait, OrdinaryAccess, ProgramPoint,
-    Space, SyncObjectId, SyncObjectKind, ThreadIdx,
+    Space, StoredValue, SyncObjectId, SyncObjectKind, ThreadIdx,
 };
 
 use crate::ir::{InstrId, LoweredInstr, Vgpr};
@@ -127,6 +127,34 @@ impl Interpreter<'_> {
             keep_pending: outstanding as u32,
         };
         self.graph.group_wait(thread(wave), point(pc), wait, ops);
+    }
+}
+
+/// The kind of a global store's asynchronous operation.
+const STORE: &str = "store";
+
+impl Interpreter<'_> {
+    /// `wave` issues the store at `pc`: an async operation writing each word of `writes` to
+    /// global memory. No wait completes it, as the model has no `s_wait_storecnt`: any other
+    /// store to one of its bytes races it, even the same wave's.
+    pub(super) fn record_store_issue(
+        &mut self,
+        wave: WaveId,
+        pc: InstrId,
+        writes: Vec<(u64, StoredValue)>,
+    ) {
+        let op = self
+            .graph
+            .async_issue(thread(wave), point(pc), STORE, STORE);
+
+        for (addr, stored) in writes {
+            let access = OrdinaryAccess {
+                space: Space::Global,
+                footprint: Footprint::Bytes { addr, width: 4 },
+                effect: Effect::Write(stored),
+            };
+            self.graph.ordinary_async_effect(op, thread(wave), access);
+        }
     }
 }
 
