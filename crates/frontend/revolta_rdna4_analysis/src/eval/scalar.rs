@@ -44,10 +44,7 @@ impl Interpreter<'_> {
             LoweredInstr::ScalarLoad { dst, base, offset } => match *dst {
                 ScalarLoadDst::B128(regs) => self.scalar_load(wave, regs, *base, *offset),
             },
-            LoweredInstr::WaitCnt {
-                loadcnt: None,
-                kmcnt,
-            } => {
+            LoweredInstr::WaitCnt { loadcnt, kmcnt } => {
                 // LLVM assumes scalar loads return out of order, so only kmcnt 0 says which are
                 // ready; a partial wait with one in flight is not modeled.
                 let scalar_load_in_flight = !self.waves[wave].km_in_flight.is_empty();
@@ -55,6 +52,9 @@ impl Interpreter<'_> {
                     return Err(EvalError::UnsupportedInstruction);
                 }
 
+                if let Some(outstanding) = loadcnt {
+                    self.wait_load(wave, usize::from(*outstanding));
+                }
                 if let Some(outstanding) = kmcnt {
                     self.wait_km(wave, usize::from(*outstanding));
                 }
@@ -132,7 +132,7 @@ mod tests {
     fn a_scalar_load_is_pending_until_its_wait() {
         let kernel = lower(COPY);
         let kernarg = kernarg();
-        let mut interp = Interpreter::new(&kernel, &LAUNCH, &kernarg).unwrap();
+        let mut interp = Interpreter::new(&kernel, &LAUNCH, &kernarg, &[]).unwrap();
         let [scalar_load, _, wait_kmcnt, ..] = kernel.instructions.as_slice() else {
             panic!("expected the copy kernel's instructions");
         };
@@ -158,7 +158,7 @@ mod tests {
         let kernarg = kernarg();
         let run = |source: &str, kernarg: &[u8], steps: &[usize]| {
             let kernel = lower(source);
-            let mut interp = Interpreter::new(&kernel, &LAUNCH, kernarg).unwrap();
+            let mut interp = Interpreter::new(&kernel, &LAUNCH, kernarg, &[]).unwrap();
             let instructions = kernel.instructions.as_slice();
             steps
                 .iter()
@@ -195,7 +195,7 @@ mod tests {
             ..LAUNCH
         };
         let kernel = lower(&COPY.replace("s[0:1], 0x0", "s[0:1], 0x8"));
-        let mut interp = Interpreter::new(&kernel, &top, &[0; 32]).unwrap();
+        let mut interp = Interpreter::new(&kernel, &top, &[0; 8], &[]).unwrap();
         let scalar_load = &kernel.instructions.as_slice()[0];
 
         assert_eq!(
