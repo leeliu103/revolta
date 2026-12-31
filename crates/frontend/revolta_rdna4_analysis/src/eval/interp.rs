@@ -640,6 +640,7 @@ mod tests {
             "s_delay_alu instid0(VALU_DEP_1) | instskip(NEXT) | instid1(VALU_DEP_1)",
             "s_wait_alu depctr_sa_sdst(0)",
             "s_clause 0x0",
+            "s_nop 0",
         ];
         for hint in hints {
             let hinted = COPY.replace(load, &format!("{hint}\n\t{load}"));

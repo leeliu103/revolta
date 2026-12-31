@@ -251,6 +251,10 @@ fn lower_instruction(
         // A delay hint names a dependency between ALU instructions and an ALU wait waits out a
         // hazard: neither changes modeled state.
         ("s_delay_alu" | "s_wait_alu", []) => Ok(Nop),
+        ("s_nop", [wait_states]) => {
+            immediate(wait_states, 15).ok_or("expected a wait count from 0 to 15")?;
+            Ok(Nop)
+        }
         ("s_endpgm", []) => Ok(EndPgm),
         (
             "s_load_b64"
@@ -277,6 +281,7 @@ fn lower_instruction(
             | "s_barrier_signal"
             | "s_barrier_wait"
             | "s_clause"
+            | "s_nop"
             | "s_endpgm",
             _,
         ) => Err("unsupported operand count"),
@@ -808,6 +813,10 @@ mod tests {
                 "s_clause".into(),
                 "expected a clause length from 0 to 63"
             )
+        );
+        assert_eq!(
+            instruction_error(&with("s_wait_kmcnt 0x0", "s_nop 16")),
+            (2, "s_nop".into(), "expected a wait count from 0 to 15")
         );
         assert_eq!(
             instruction_error(&with("s_load_b128 s[0:3]", "s_load_b128 s[1:4]")),
