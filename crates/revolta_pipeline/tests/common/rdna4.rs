@@ -1,5 +1,6 @@
-//! RDNA 4 test helpers require a verified graph before comparing outputs with snapshots.
-//! Snapshot files contain one `array[index] = expr` line; `REVOLTA_BLESS=1` rewrites them.
+//! RDNA 4 test helpers require a verified graph before returning outputs for snapshots or
+//! specs. Snapshot files contain one `array[index] = expr` line; `REVOLTA_BLESS=1` rewrites
+//! them.
 
 use std::fmt::Write as _;
 use std::io::{IsTerminal, Write};
@@ -233,4 +234,41 @@ pub fn run_copy(source: &str) -> Rdna4Checked {
     };
     let kernarg = kernarg(&arrays);
     check_rdna4_launch("success/copy.s", source, "copy", &launch, &kernarg, &arrays)
+}
+
+pub const GEMM_FP16_DIMS: [u64; 3] = [256, 128, 512];
+
+/// Run `source`, the text of the f16 GEMM `tests/rdna4/success/gemm_fp16.s`, on its workgroup
+/// of eight waves: `C[M, N] = A[M, K] @ B[N, K]^T` at `GEMM_FP16_DIMS`, with B shared through
+/// the LDS across the workgroup barrier.
+pub fn run_gemm_fp16(source: &str) -> Rdna4Checked {
+    let [m, n, k] = GEMM_FP16_DIMS;
+    let arrays = [
+        ("A", 0x100000, m * k, ArrayKind::Input),
+        ("B", 0x200000, n * k, ArrayKind::Input),
+        ("C", 0x300000, m * n, ArrayKind::Output),
+    ]
+    .map(|(name, base, len, kind)| ArrayDef {
+        name: name.into(),
+        base,
+        len,
+        kind,
+        element: Element::F16,
+    });
+
+    let launch = WorkgroupLaunch {
+        kernarg_address: KERNARG_ADDRESS,
+        workgroup_size: (256, 1, 1),
+        workgroup_id: (0, 0, 0),
+        grid_size: (1, 1, 1),
+        dynamic_lds_bytes: 32768,
+    };
+    check_rdna4_launch(
+        "success/gemm_fp16.s",
+        source,
+        "pattern_gemm",
+        &launch,
+        &kernarg(&arrays),
+        &arrays,
+    )
 }
