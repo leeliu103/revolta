@@ -1,7 +1,9 @@
 //! The execution state of one wave of the selected workgroup.
 
+use std::collections::VecDeque;
+
 use id_collections::id_type;
-use revolta_expr::symbolic_full::ExprId;
+use revolta_expr::symbolic_full::{ExprArena, ExprId};
 
 use crate::ir::{InstrId, Sgpr, Vgpr};
 
@@ -23,6 +25,9 @@ pub struct WaveId(pub u32);
 pub struct WaveState {
     pub pc: InstrId,
     pub registers: WaveRegisters,
+    /// The destinations of each scalar load `kmcnt` counts that no wait has completed, oldest
+    /// first.
+    pub km_in_flight: VecDeque<Vec<Sgpr>>,
 }
 
 impl WaveState {
@@ -31,6 +36,7 @@ impl WaveState {
         Self {
             pc: InstrId(0),
             registers,
+            km_in_flight: VecDeque::new(),
         }
     }
 }
@@ -120,6 +126,23 @@ impl WaveRegisters {
         }
     }
 
+    /// Read the 64-bit address an SGPR pair holds as two concrete words, low word first.
+    pub fn read_concrete_address(
+        &self,
+        arena: &ExprArena,
+        base: [Sgpr; 2],
+    ) -> Result<u64, EvalError> {
+        let mut words = [0u32; 2];
+        for (word, reg) in words.iter_mut().zip(base) {
+            let value = self.read_sgpr(reg)?;
+            *word = arena
+                .as_int_const(value)
+                .and_then(|value| u32::try_from(value).ok())
+                .ok_or(EvalError::InvalidAddressRegister(reg))?;
+        }
+        Ok(u64::from(words[0]) | (u64::from(words[1]) << 32))
+    }
+
     /// Read a lane's vector register, rejecting an unwritten register or a pending load's
     /// destination.
     pub fn read_vgpr(&self, lane: usize, reg: Vgpr) -> Result<ExprId, EvalError> {
@@ -149,7 +172,6 @@ impl WaveRegisters {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use revolta_expr::symbolic_full::ExprArena;
 
     #[test]
     fn a_pending_register_is_neither_read_nor_written() {
