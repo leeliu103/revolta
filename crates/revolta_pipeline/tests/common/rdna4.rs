@@ -262,6 +262,7 @@ pub fn run_copy(source: &str) -> Rdna4Checked {
 
 pub const GEMM_FP16_DIMS: [u64; 3] = [256, 128, 512];
 pub const GEMM_FP16_2X2_DIMS: [u64; 3] = [512, 256, 512];
+pub const GEMM_FP16_9X1_DIMS: [u64; 3] = [2304, 128, 512];
 
 /// Run `source`, the text of the f16 GEMM `tests/rdna4/success/gemm_fp16.s`, on its workgroup
 /// of eight waves: `C[M, N] = A[M, K] @ B[N, K]^T` at `GEMM_FP16_DIMS`, with B shared through

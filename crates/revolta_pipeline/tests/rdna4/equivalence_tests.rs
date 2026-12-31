@@ -12,8 +12,8 @@ use revolta_pipeline::{
 use crate::common;
 
 use common::rdna4::{
-    GEMM_FP16_2X2_DIMS, GEMM_FP16_DIMS, copy_launch, rdna4_fixture, run_gemm_fp16,
-    with_gemm_fp16_launch,
+    GEMM_FP16_2X2_DIMS, GEMM_FP16_9X1_DIMS, GEMM_FP16_DIMS, copy_launch, rdna4_fixture,
+    run_gemm_fp16, with_gemm_fp16_launch,
 };
 
 const GEMM_SPEC: &str =
@@ -151,6 +151,41 @@ fn rdna4_gemm_fp16_2x2_with_a_wrong_offset_into_b_is_refuted_in_the_tile_it_move
         panic!("expected a refuted element, got {cause}");
     };
     assert_eq!(refuted, [("C".to_string(), 128)]);
+}
+
+// The kernel orders its tiles in groups of eight row tiles: the ninth here is alone in the
+// second group, and the ninth workgroup stores it, from row 2048 on. The first row of each
+// tile; `rdna4_gemm_fp16_9x1_matches_its_specification_everywhere` checks every element.
+#[test]
+fn rdna4_gemm_fp16_9x1_matches_its_specification_on_the_first_row_of_each_tile() {
+    let source = rdna4_fixture!("success/gemm_fp16_9x1");
+    let verified = verify_gemm_fp16(source, GEMM_FP16_9X1_DIMS, 128).unwrap();
+
+    let all = WorkgroupsAnalyzed {
+        analyzed: 9,
+        total: 9,
+    };
+    assert_eq!(verified.kernel.workgroups, all);
+    let first_rows = CanonicalCoverage::Sampled {
+        checked: 1152,
+        total: 294912,
+    };
+    assert_eq!(verified.solution.coverage, first_rows);
+
+    let ninth = verified.kernel.outputs.unwrap();
+    let (first_stored, _) = ninth.outputs[0].1[0];
+    assert_eq!(first_stored, 2048 * 128);
+}
+
+#[test]
+#[ignore = "checks all 294,912 outputs; run with --ignored in release"]
+fn rdna4_gemm_fp16_9x1_matches_its_specification_everywhere() {
+    let source = rdna4_fixture!("success/gemm_fp16_9x1");
+    let verified = verify_gemm_fp16(source, GEMM_FP16_9X1_DIMS, 0).unwrap();
+    assert_eq!(
+        verified.solution.coverage,
+        CanonicalCoverage::Full { total: 294912 }
+    );
 }
 
 const COPY_SPEC: &str = "dim N; array in[N]; array out[N]; out[i] = in[i];";
