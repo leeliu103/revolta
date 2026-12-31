@@ -24,11 +24,11 @@ fn point(pc: InstrId) -> ProgramPoint {
     ProgramPoint(pc.0)
 }
 
-/// One LDS word a DS instruction stores, with its source lane and register.
+/// One LDS word a DS instruction accesses, with the source lane and register for a write.
 #[derive(Debug, Clone, Copy)]
 struct LdsWord {
     address: u32,
-    source: (usize, Vgpr),
+    source: Option<(usize, Vgpr)>,
 }
 
 impl Interpreter<'_> {
@@ -70,7 +70,19 @@ impl Interpreter<'_> {
                     for (address, reg) in addresses.into_iter().zip(regs) {
                         words.push(LdsWord {
                             address,
-                            source: (lane, reg),
+                            source: Some((lane, reg)),
+                        });
+                    }
+                }
+            }
+            LoweredInstr::DsLoad { dst, addr, offset } => {
+                for lane in 0..LANES {
+                    let start = self.lds_address(wave, lane, addr, u32::from(offset))?;
+                    let count = dst.regs().len() as u32;
+                    for address in self.lds.word_addresses(start, count)? {
+                        words.push(LdsWord {
+                            address,
+                            source: None,
                         });
                     }
                 }
@@ -82,9 +94,13 @@ impl Interpreter<'_> {
 
     /// `wave`'s ordinary access of one LDS word.
     fn lds_access(&self, wave: WaveId, word: LdsWord) -> Result<OrdinaryAccess, EvalError> {
-        let (lane, reg) = word.source;
-        let stored = self.waves[wave].registers.read_vgpr_word(lane, reg)?;
-        let effect = Effect::Write(stored.stored());
+        let effect = match word.source {
+            Some((lane, reg)) => {
+                let stored = self.waves[wave].registers.read_vgpr_word(lane, reg)?;
+                Effect::Write(stored.stored())
+            }
+            None => Effect::Read,
+        };
 
         Ok(OrdinaryAccess {
             space: Space::Shared,

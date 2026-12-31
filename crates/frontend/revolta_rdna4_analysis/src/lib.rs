@@ -15,9 +15,9 @@ pub use eval::{
     WaveId, WorkgroupLaunch,
 };
 pub use ir::{
-    BinOp, BufferAddress, BufferImmOffset, BufferLoadDst, DsStoreData, DualHalf, GlobalAddress,
-    GlobalLoadDst, GlobalStoreSrc, InstrId, LoweredInstr, LoweredKernel, ScalarCmpOp,
-    ScalarLoadDst, ScalarOp32, ScalarShift64, ScalarSrc, ScalarSrc64, ScalarUnaryOp32,
+    BinOp, BufferAddress, BufferImmOffset, BufferLoadDst, DsLoadDst, DsStoreData, DualHalf,
+    GlobalAddress, GlobalLoadDst, GlobalStoreSrc, InstrId, LoweredInstr, LoweredKernel,
+    ScalarCmpOp, ScalarLoadDst, ScalarOp32, ScalarShift64, ScalarSrc, ScalarSrc64, ScalarUnaryOp32,
     ScalarUnaryOpF32, Sgpr, TernaryOp, UnaryOp, Vgpr, Vop3Src,
 };
 pub use lower::{LowerError, declares_gfx1201, lower_kernel};

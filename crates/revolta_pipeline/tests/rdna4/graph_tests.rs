@@ -91,3 +91,33 @@ fn a_store_behind_the_barrier_follows_the_other_waves_store_in_front_of_it() {
         assert_eq!(stores(&lines), [(0, 1), (1, 0)]);
     }
 }
+
+// Test that waves exchange words through the LDS across the barrier, and that a store in
+// flight at its wave's signal races the other wave's load of its words.
+#[test]
+fn waves_exchange_lds_words_across_the_barrier() {
+    let (store, load, done) = (
+        "ds_store_b128 v2, v[0:3]",
+        "ds_load_b128 v[4:7], v3",
+        "s_wait_dscnt 0x0",
+    );
+    let (signal, wait) = ("s_barrier_signal -1", "s_barrier_wait -1");
+    let read = "v_mov_b32_e32 v1, v5";
+
+    // Work-item 0 reads the words work-item 32 stored.
+    let lines = [store, done, signal, wait, load, done, read];
+    assert_eq!(first_output(run_exchange(&lines)), "in[32]");
+
+    // A store still in flight at the signal races the other wave's load, also when it
+    // completes in front of the wait.
+    let in_flight = [
+        vec![store, signal, wait, load, done, read],
+        vec![store, signal, done, wait, load, done, read],
+        vec![signal, store, done, wait, load, done, read],
+    ];
+    for lines in in_flight {
+        let run = run_exchange(&lines);
+        let waves = races(&run, ConflictKind::WriteRead, Space::Shared, "ds");
+        assert_eq!(waves, [(0, 1), (1, 0)]);
+    }
+}

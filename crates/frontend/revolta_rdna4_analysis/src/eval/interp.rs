@@ -141,7 +141,7 @@ impl<'a> Interpreter<'a> {
             | LoweredInstr::ScalarCmp { .. }
             | LoweredInstr::WaitCnt { .. }
             | LoweredInstr::Nop => self.execute_scalar(wave, instruction)?,
-            LoweredInstr::DsStore { .. } => {
+            LoweredInstr::DsStore { .. } | LoweredInstr::DsLoad { .. } => {
                 self.execute_ds(wave, pc, instruction)?;
             }
             // Every other instruction computes register values or accesses global memory.
@@ -191,6 +191,7 @@ impl<'a> Interpreter<'a> {
             | LoweredInstr::ShiftScalar64 { .. }
             | LoweredInstr::ScalarCmp { .. }
             | LoweredInstr::DsStore { .. }
+            | LoweredInstr::DsLoad { .. }
             | LoweredInstr::BarrierSignal
             | LoweredInstr::BarrierWait
             | LoweredInstr::WaitCnt { .. }

@@ -1,5 +1,5 @@
 //! Local data share (LDS) memory shared by the workgroup's waves.
-//! DS instructions write this memory one lane at a time.
+//! DS instructions read and write this memory one lane at a time.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -83,11 +83,52 @@ impl Lds {
         Ok(addresses)
     }
 
+    pub(super) fn read(&self, address: u64, word_count: u32) -> Result<Vec<Word>, EvalError> {
+        let addresses = self.word_addresses(address, word_count)?;
+        let mut values = Vec::with_capacity(addresses.len());
+
+        for word_address in addresses {
+            let value =
+                self.words
+                    .get(&word_address)
+                    .copied()
+                    .ok_or(EvalError::UninitializedLds {
+                        address: word_address,
+                    })?;
+            values.push(value);
+        }
+        Ok(values)
+    }
+
     pub(super) fn write(&mut self, address: u64, values: &[Word]) -> Result<(), EvalError> {
         let addresses = self.word_addresses(address, values.len() as u32)?;
         for (word_address, &value) in addresses.into_iter().zip(values) {
             self.words.insert(word_address, value);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use revolta_expr::symbolic_full::ExprArena;
+
+    #[test]
+    fn reads_and_writes_aligned_words_inside_the_allocation() {
+        let mut arena = ExprArena::new();
+        let mut lds = Lds::new(16);
+        let values = [7, 8].map(|value| Word::Value(arena.int(value)));
+
+        lds.write(8, &values).unwrap();
+        assert_eq!(lds.read(8, 2).unwrap(), values);
+        assert_eq!(lds.read(12, 1).unwrap(), values[1..]);
+        let unwritten = EvalError::UninitializedLds { address: 4 };
+        assert_eq!(lds.read(4, 2), Err(unwritten));
+
+        // The second word of a write at 12 lies past the 16 bytes; 2 is not a word's address.
+        let outside = |address| Err(EvalError::LdsAccess { address, size: 16 });
+        assert_eq!(lds.write(12, &values), outside(12));
+        assert_eq!(lds.write(2, &values[..1]), outside(2));
     }
 }

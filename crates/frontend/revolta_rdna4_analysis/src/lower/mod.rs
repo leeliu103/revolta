@@ -7,9 +7,9 @@ use id_collections::IdVec;
 
 use crate::frontend::ast::{Instruction, Kernel, Operand, RegFile};
 use crate::ir::{
-    self, BufferAddress, BufferImmOffset, BufferLoadDst, DsStoreData, DualHalf, GlobalAddress,
-    GlobalLoadDst, GlobalStoreSrc, LoweredInstr, LoweredKernel, ScalarCmpOp, ScalarLoadDst,
-    ScalarSrc, ScalarSrc64, Sgpr, Vgpr, Vop3Src,
+    self, BufferAddress, BufferImmOffset, BufferLoadDst, DsLoadDst, DsStoreData, DualHalf,
+    GlobalAddress, GlobalLoadDst, GlobalStoreSrc, LoweredInstr, LoweredKernel, ScalarCmpOp,
+    ScalarLoadDst, ScalarSrc, ScalarSrc64, Sgpr, Vgpr, Vop3Src,
 };
 
 #[derive(Debug, PartialEq, Eq)]
@@ -180,6 +180,11 @@ fn lower_instruction(instruction: &Instruction) -> Result<LoweredInstr, &'static
             offset: lds_offset(offset)?,
             data: DsStoreData::B128(vgprs(data).ok_or("expected a four-VGPR data source")?),
         }),
+        ("ds_load_b128", [dst, addr, offset @ ..]) => Ok(DsLoad {
+            dst: DsLoadDst::B128(vgprs(dst).ok_or("expected a four-VGPR destination")?),
+            addr: vgpr(addr).ok_or("expected one address VGPR")?,
+            offset: lds_offset(offset)?,
+        }),
         // RDNA 4's S_WAIT_LOADCNT and S_WAIT_DSCNT read SIMM16[5:0], S_WAIT_KMCNT SIMM16[4:0].
         ("s_wait_loadcnt", [count]) => Ok(WaitCnt {
             loadcnt: Some(wait_count(count, 63)?),
@@ -212,9 +217,9 @@ fn lower_instruction(instruction: &Instruction) -> Result<LoweredInstr, &'static
         (
             "s_load_b64" | "s_load_b128" | "s_mov_b32" | "s_abs_i32" | "s_cvt_f32_u32"
             | "s_cvt_u32_f32" | "v_s_rcp_f32" | "s_mul_f32" | "s_add_nc_u64" | "global_load_b32"
-            | "global_store_b32" | "buffer_load_b128" | "ds_store_b128" | "s_wait_loadcnt"
-            | "s_wait_dscnt" | "s_wait_kmcnt" | "s_barrier_signal" | "s_barrier_wait" | "s_clause"
-            | "s_endpgm",
+            | "global_store_b32" | "buffer_load_b128" | "ds_store_b128" | "ds_load_b128"
+            | "s_wait_loadcnt" | "s_wait_dscnt" | "s_wait_kmcnt" | "s_barrier_signal"
+            | "s_barrier_wait" | "s_clause" | "s_endpgm",
             _,
         ) => Err("unsupported operand count"),
         _ => Err(UNKNOWN_OPCODE),
@@ -859,6 +864,25 @@ mod tests {
         let offset = "expected an unsigned 16-bit byte offset";
         let wide = "ds_store_b128 v175, v[132:135] offset:65536";
         assert_eq!(error(wide), offset);
+    }
+
+    #[test]
+    fn lowers_a_128_bit_lds_load() {
+        let with = |line: &str| COPY.replace("v_lshlrev_b32_e32 v0, 2, v0", line);
+        let lowered = |line: &str| lower(&with(line)).unwrap().instructions.as_slice()[1].clone();
+        let load = |offset| DsLoad {
+            dst: DsLoadDst::B128([134, 135, 136, 137].map(Vgpr)),
+            addr: Vgpr(176),
+            offset,
+        };
+
+        assert_eq!(lowered("ds_load_b128 v[134:137], v176"), load(0));
+        let line = "ds_load_b128 v[134:137], v176 offset:16384";
+        assert_eq!(lowered(line), load(16384));
+
+        let error = |line: &str| instruction_error(&with(line)).2;
+        let destination = "expected a four-VGPR destination";
+        assert_eq!(error("ds_load_b128 v134, v176"), destination);
     }
 
     #[test]

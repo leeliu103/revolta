@@ -46,7 +46,7 @@ pub struct AnalysisResult {
     pub terminal: Terminal,
     /// Written output values; absent if execution aborted.
     pub symbolic_outputs: Option<FullOutputs>,
-    /// The execution's event graph, one thread per wave: its LDS stores as DS operations that
+    /// The execution's event graph, one thread per wave: its LDS accesses as DS operations that
     /// `s_wait_dscnt` completes, its signals to and waits on the workgroup barrier and its
     /// exits. Global memory accesses are not recorded.
     pub graph: EventGraph,
