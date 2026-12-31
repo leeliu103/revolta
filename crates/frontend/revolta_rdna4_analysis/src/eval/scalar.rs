@@ -51,7 +51,12 @@ impl Interpreter<'_> {
                 src0,
                 src1,
             } => {
-                let a = self.read_scalar_word(wave, *src0)?;
+                let a = match (op, src0) {
+                    (ScalarOp32::BfeU32, ScalarSrc::Sgpr(Sgpr::TTMP8)) => {
+                        self.read_ttmp8_field(wave, *src1)?
+                    }
+                    _ => self.read_scalar_word(wave, *src0)?,
+                };
                 let b = self.read_scalar_word(wave, *src1)?;
                 let (value, scc) = scalar_op32(&self.waves[wave].registers, *op, a, b)?;
                 self.write_scalar_word(wave, *dst, value, scc)
@@ -90,6 +95,18 @@ impl Interpreter<'_> {
             ScalarSrc::Sgpr(reg) => self.waves[wave].registers.read_sgpr_word(&self.arena, reg),
             ScalarSrc::Const(bits) => Ok(bits),
         }
+    }
+
+    /// ttmp8 as an extract of the field `field` reads it. Bits 29:25 hold the wave's index in
+    /// its workgroup; the others hold the dispatch's index and two flags, which no launch
+    /// fixes, so they stay unwritten.
+    fn read_ttmp8_field(&self, wave: WaveId, field: ScalarSrc) -> Result<u32, EvalError> {
+        const WAVE_INDEX: u32 = 31 << 25;
+        let field = self.read_scalar_word(wave, field)?;
+        if (field_mask(field) << (field & 31)) & !WAVE_INDEX != 0 {
+            return Err(EvalError::UninitializedSgpr(Sgpr::TTMP8));
+        }
+        Ok(wave.0 << 25)
     }
 
     /// Write `value` to `dst`, and `scc` to SCC unless the operation leaves it unchanged.
@@ -157,8 +174,15 @@ fn scalar_op32(
         ScalarOp32::LShlB32 => scc_if_nonzero(a << (b & 31)),
         ScalarOp32::LShrB32 => scc_if_nonzero(a >> (b & 31)),
         ScalarOp32::AShrI32 => scc_if_nonzero(((a as i32) >> (b & 31)) as u32),
+        ScalarOp32::BfeU32 => scc_if_nonzero((a >> (b & 31)) & field_mask(b)),
         ScalarOp32::CSelectB32 => (if registers.read_scc()? { a } else { b }, None),
     })
+}
+
+/// The mask of a field `field[22:16]` bits wide, before its shift to bit `field[4:0]`.
+fn field_mask(field: u32) -> u32 {
+    let width = ((field >> 16) & 0x7f).min(32);
+    ((1_u64 << width) - 1) as u32
 }
 
 #[cfg(test)]
@@ -250,6 +274,50 @@ mod tests {
         let arithmetic = |a, b| compute(ScalarOp32::AShrI32, a, b);
         assert_eq!(arithmetic(0x8000_0000, 33), Ok((0xc000_0000, Some(true))));
         assert_eq!(arithmetic(2, 31), Ok((0, Some(false))));
+    }
+
+    #[test]
+    fn extracts_a_field_of_a_word() {
+        let registers = WaveRegisters::default();
+        let field = |a, b| scalar_op32(&registers, ScalarOp32::BfeU32, a, b);
+        // Eight bits at bit 4; of the field word only bits 4:0 and 22:16 count.
+        assert_eq!(field(0xdead_beef, 0x0008_0004), Ok((0xee, Some(true))));
+        assert_eq!(field(0xdead_beef, 0xff88_ffe4), Ok((0xee, Some(true))));
+        // A width of 32 or more takes every bit from the offset up, a width of zero none.
+        assert_eq!(field(0xdead_beef, 0x0040_0010), Ok((0xdead, Some(true))));
+        assert_eq!(field(0xdead_beef, 0x0000_0010), Ok((0, Some(false))));
+    }
+
+    #[test]
+    fn a_field_extract_reads_the_waves_index_from_ttmp8() {
+        let launch = WorkgroupLaunch {
+            workgroup_size: (256, 1, 1),
+            ..LAUNCH
+        };
+        // Bits 29:25, a field inside them, a wider one and a plain read.
+        let lines = [
+            "s_bfe_u32 s2, ttmp8, 0x50019",
+            "s_bfe_u32 s3, ttmp8, 0x2001a",
+            "s_bfe_u32 s4, ttmp8, 0x60019",
+            "s_and_b32 s5, ttmp8, -1",
+        ];
+        let kernel = lower(&COPY.replace("v_lshlrev_b32_e32 v0, 2, v0", &lines.join("\n\t")));
+        let kernarg = kernarg();
+        let mut interp = interpreter(&kernel, &launch, &kernarg);
+        let instructions = kernel.instructions.as_slice();
+        let wave = WaveId(5);
+
+        interp.execute_scalar(wave, &instructions[1]).unwrap();
+        interp.execute_scalar(wave, &instructions[2]).unwrap();
+        let registers = &interp.waves[wave].registers;
+        let word = |reg| registers.read_sgpr_word(&interp.arena, Sgpr(reg));
+        assert_eq!((word(2), word(3)), (Ok(5), Ok(2)));
+
+        // The other bits hold the dispatch's index and two flags.
+        for instruction in &instructions[3..=4] {
+            let unwritten = EvalError::UninitializedSgpr(Sgpr::TTMP8);
+            assert_eq!(interp.execute_scalar(wave, instruction), Err(unwritten));
+        }
     }
 
     #[test]

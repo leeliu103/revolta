@@ -21,8 +21,10 @@ pub struct LoweredKernel {
 pub struct Sgpr(pub u8);
 
 impl Sgpr {
-    /// ttmp9, at its operand encoding 117, past the general-purpose SGPRs. A wave starts with
-    /// its workgroup's X in it.
+    /// ttmp8 and ttmp9, at their operand encodings 116 and 117, past the general-purpose
+    /// SGPRs. A wave starts with its workgroup's X in ttmp9, and with its index in the
+    /// workgroup in bits 29:25 of ttmp8.
+    pub const TTMP8: Sgpr = Sgpr(116);
     pub const TTMP9: Sgpr = Sgpr(117);
 }
 
@@ -57,6 +59,8 @@ pub enum ScalarOp32 {
     LShrB32,
     /// The arithmetic `src0 >> src1`.
     AShrI32,
+    /// The field of `src0` at bit `src1[4:0]`, `src1[22:16]` bits wide.
+    BfeU32,
     /// `SCC ? src0 : src1`; SCC is unchanged.
     CSelectB32,
 }

@@ -104,6 +104,7 @@ fn lower_instruction(instruction: &Instruction) -> Result<LoweredInstr, &'static
         ("s_lshl_b32", operands) => lower_scalar_op32(ir::ScalarOp32::LShlB32, operands),
         ("s_lshr_b32", operands) => lower_scalar_op32(ir::ScalarOp32::LShrB32, operands),
         ("s_ashr_i32", operands) => lower_scalar_op32(ir::ScalarOp32::AShrI32, operands),
+        ("s_bfe_u32", operands) => lower_scalar_op32(ir::ScalarOp32::BfeU32, operands),
         ("s_cselect_b32", operands) => lower_scalar_op32(ir::ScalarOp32::CSelectB32, operands),
         ("s_cmp_ge_u32", operands) => lower_scalar_cmp(ir::ScalarCmpOp::GeU32, operands),
         ("v_lshlrev_b32_e32", operands) => lower_bin_op(ir::BinOp::LShlRev32, operands),
@@ -265,9 +266,10 @@ fn vop3_src(operand: &Operand) -> Option<Vop3Src> {
         .or_else(|| scalar_register(operand).map(Vop3Src::Sgpr))
 }
 
-/// A scalar register an instruction reads: an SGPR or ttmp9.
+/// A scalar register an instruction reads: an SGPR, ttmp8 or ttmp9.
 fn scalar_register(operand: &Operand) -> Option<Sgpr> {
     match operand {
+        Operand::Ttmp(8) => Some(Sgpr::TTMP8),
         Operand::Ttmp(9) => Some(Sgpr::TTMP9),
         _ => sgpr(operand),
     }
@@ -465,5 +467,19 @@ mod tests {
         let written = instruction_error(&with("v_lshlrev_b32_e32 ttmp9, 2, v0"));
         let destination = "expected one destination VGPR";
         assert_eq!(written, (1, "v_lshlrev_b32_e32".into(), destination));
+    }
+
+    #[test]
+    fn lowers_a_field_extract_of_ttmp8() {
+        let with = |line: &str| COPY.replace("v_lshlrev_b32_e32 v0, 2, v0", line);
+
+        let kernel = lower(&with("s_bfe_u32 s13, ttmp8, 0x50019")).unwrap();
+        let extract = ScalarOp32 {
+            op: ir::ScalarOp32::BfeU32,
+            dst: Sgpr(13),
+            src0: ScalarSrc::Sgpr(Sgpr::TTMP8),
+            src1: ScalarSrc::Const(0x50019),
+        };
+        assert_eq!(kernel.instructions.as_slice()[1], extract);
     }
 }
