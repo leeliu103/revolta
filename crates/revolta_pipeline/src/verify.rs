@@ -1,5 +1,7 @@
 //! Pipeline entry points for frontend execution, graph checks, and solving.
 
+use std::time::Duration;
+
 use revolta_common::launch::LaunchFile;
 use revolta_common::logging::info;
 use revolta_common::timing::timed;
@@ -33,7 +35,24 @@ pub fn verify_kernel_canonical(
     spec_input: &SpecInput,
     backend: &CanonicalBackend,
 ) -> Result<KernelVerification<CanonicalSolution>, PipelineError> {
-    verify_kernel(kernel_input, spec_input, backend)
+    let (spec, mut run) = load_spec_and_run(kernel_input, spec_input)?;
+
+    // Only the solution of a workgroup is kept once it is solved: its outputs and its graph
+    // are large.
+    let mut earlier: Option<(CanonicalSolution, Duration)> = None;
+    loop {
+        let mut verified = verify_next_workgroup(&mut run, &spec, backend)?;
+        if let Some((mut solution, solve_time)) = earlier {
+            solution.merge(verified.solution);
+            verified.solution = solution;
+            verified.solve_time += solve_time;
+        }
+
+        if verified.kernel.workgroups.is_complete() {
+            return Ok(verified);
+        }
+        earlier = Some((verified.solution, verified.solve_time));
+    }
 }
 
 pub fn verify_kernel_lean(
@@ -41,35 +60,46 @@ pub fn verify_kernel_lean(
     spec_input: &SpecInput,
     backend: &LeanBackend,
 ) -> Result<KernelVerification<LeanSolution>, PipelineError> {
-    verify_kernel(kernel_input, spec_input, backend)
+    let (spec, mut run) = load_spec_and_run(kernel_input, spec_input)?;
+
+    // A Lean module states a launch's whole output, which no single workgroup of several has.
+    let workgroups = run.workgroups.total;
+    if workgroups != 1 {
+        let message =
+            format!("the Lean backend takes one workgroup, and the launch has {workgroups}");
+        return Err(PipelineError::Frontend(FrontendError::Launch(message)));
+    }
+
+    verify_next_workgroup(&mut run, &spec, backend)
 }
 
-fn verify_kernel<B>(
-    kernel_input: &KernelInput,
+fn load_spec_and_run<'a>(
+    kernel_input: &'a KernelInput,
     spec_input: &SpecInput,
+) -> Result<(Spec, LaunchRun<'a>), PipelineError> {
+    let launch = kernel_input.launch_source.load()?;
+
+    // Load the spec first so an invalid spec fails before running the kernel.
+    let spec = spec_input.load(&launch)?;
+    Ok((spec, LaunchRun::load(kernel_input, launch)?))
+}
+
+/// Analyze the launch's next workgroup and solve its outputs against the spec.
+fn verify_next_workgroup<B>(
+    run: &mut LaunchRun,
+    spec: &Spec,
     backend: &B,
 ) -> Result<KernelVerification<B::Solution>, PipelineError>
 where
     B: Backend,
     B::Error: Into<EquivalenceFailure>,
 {
-    let launch = kernel_input.launch_source.load()?;
-
-    // Load the spec first so an invalid spec fails before running the kernel.
-    let spec = spec_input.load(&launch)?;
-    let mut run = LaunchRun::load(kernel_input, launch)?;
-
-    // A spec states a launch's whole output, which no single workgroup of several has.
-    let workgroups = run.workgroups.total;
-    if workgroups != 1 {
-        let message =
-            format!("a spec is compared with one workgroup, and the launch has {workgroups}");
-        return Err(PipelineError::Frontend(FrontendError::Launch(message)));
-    }
-    let mut analyzed_kernel = analyze_next_workgroup(&mut run, B::LOWERING)?;
+    let mut analyzed_kernel = analyze_next_workgroup(run, B::LOWERING)?;
+    let is_last = analyzed_kernel.workgroups.is_complete();
+    let whole_launch = is_last.then_some(&run.stored);
 
     let (solve_result, solve_time) =
-        timed(|| solve_against_spec(&mut analyzed_kernel.outputs, &spec, backend));
+        timed(|| solve_against_spec(&mut analyzed_kernel.outputs, whole_launch, spec, backend));
 
     match solve_result {
         Ok(solution) => Ok(KernelVerification {
@@ -186,8 +216,11 @@ fn analyze_next_workgroup(
     }
 }
 
+/// Solve a workgroup's outputs against the spec. The launch's last workgroup comes with
+/// `whole_launch`, the elements every workgroup stored.
 fn solve_against_spec<B>(
     outputs: &mut Result<SymbolicOutputs, String>,
+    whole_launch: Option<&StoredElements>,
     spec: &Spec,
     backend: &B,
 ) -> Result<B::Solution, EquivalenceFailure>
@@ -199,8 +232,9 @@ where
         .as_mut()
         .map_err(|reason| EquivalenceFailure::OutputsUnavailable(reason.clone()))?;
 
-    // Check the full output-index footprint first so sampling cannot hide missing writes.
-    spec.verify_output_indices(kernel_outputs)?;
+    // Check the output-index footprint first so sampling cannot hide a stray write or, once
+    // the whole launch has stored, a missing one.
+    spec.verify_output_indices(kernel_outputs, whole_launch)?;
 
     backend.solve(kernel_outputs, spec).map_err(Into::into)
 }

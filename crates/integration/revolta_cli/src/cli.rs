@@ -84,7 +84,7 @@ pub(crate) struct VerifyKernelArgs {
 
 #[derive(Args)]
 pub(crate) struct CanonicalBackendArgs {
-    /// Max elements to check per output array (0 = all)
+    /// Max elements to check per output array and workgroup (0 = all)
     #[arg(long, default_value_t = 0, conflicts_with = "lean")]
     pub(crate) sample: u64,
 

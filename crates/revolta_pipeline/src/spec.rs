@@ -1,11 +1,14 @@
 //! Parse, instantiate, unfold, and check output footprints for specifications.
 
+use std::cell::OnceCell;
 use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 
 use revolta_expr::SymbolicOutputs;
 use revolta_expr::lower::Lowering;
 use revolta_spec::{InstantiateErrorKind, OutputSpec, ParseError, SpecEnv, SpecError};
+
+use crate::stores::StoredElements;
 
 #[derive(Debug)]
 pub enum InvalidSpec {
@@ -19,6 +22,9 @@ pub(crate) struct Spec {
     env: SpecEnv,
     outputs: Vec<OutputSpec>,
     pub(crate) arrays: Vec<String>,
+
+    /// The elements written in each output array, found by the first check against them.
+    footprint: OnceCell<Vec<(String, BTreeSet<u64>)>>,
 }
 
 pub(crate) enum SpecBuildError {
@@ -53,34 +59,33 @@ impl Spec {
             env,
             outputs,
             arrays,
+            footprint: OnceCell::new(),
         })
     }
 
+    /// Check that `kernel`, one workgroup of a launch, stores only elements the spec writes
+    /// and, given the elements the `whole_launch` stored, that every such element is among
+    /// them.
     pub(crate) fn verify_output_indices(
         &self,
-        kernel_outputs: &SymbolicOutputs,
+        kernel: &SymbolicOutputs,
+        whole_launch: Option<&StoredElements>,
     ) -> Result<(), IndexCheckError> {
-        let footprint =
-            revolta_spec::footprint(&self.outputs, &self.env).map_err(IndexCheckError::Spec)?;
-
-        for array_name in &self.arrays {
-            let expected: BTreeSet<u64> = footprint
-                .iter()
-                .find(|(array, _)| array == array_name)
-                .into_iter()
-                .flat_map(|(_, indices)| indices.iter().copied())
-                .collect();
-
-            let written: BTreeSet<u64> = kernel_outputs
+        for (array_name, expected) in self.footprint().map_err(IndexCheckError::Spec)? {
+            let written: BTreeSet<u64> = kernel
                 .outputs
                 .iter()
                 .find(|(array, _)| array == array_name)
                 .into_iter()
                 .flat_map(|(_, elements)| elements.iter().map(|&(index, _)| index))
                 .collect();
+            let unexpected: Vec<u64> = written.difference(expected).copied().collect();
 
-            let unwritten: Vec<u64> = expected.difference(&written).copied().collect();
-            let unexpected: Vec<u64> = written.difference(&expected).copied().collect();
+            let unwritten: Vec<u64> = whole_launch.map_or(Vec::new(), |stored| {
+                let stored: BTreeSet<u64> = stored.indices(array_name).collect();
+                expected.difference(&stored).copied().collect()
+            });
+
             if !unwritten.is_empty() || !unexpected.is_empty() {
                 return Err(IndexCheckError::Mismatch {
                     array: array_name.clone(),
@@ -91,6 +96,18 @@ impl Spec {
         }
 
         Ok(())
+    }
+
+    fn footprint(&self) -> Result<&[(String, BTreeSet<u64>)], SpecError> {
+        if let Some(footprint) = self.footprint.get() {
+            return Ok(footprint);
+        }
+
+        let written = revolta_spec::footprint(&self.outputs, &self.env)?;
+        let as_sets = written
+            .into_iter()
+            .map(|(array, indices)| (array, BTreeSet::from_iter(indices)));
+        Ok(self.footprint.get_or_init(|| as_sets.collect()))
     }
 
     /// The spec at the elements `kernel` wrote.

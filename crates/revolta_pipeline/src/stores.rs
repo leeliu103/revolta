@@ -46,6 +46,12 @@ impl StoredElements {
 
         Ok(())
     }
+
+    /// The indices of the elements stored in `array`, ascending.
+    pub(crate) fn indices<'a>(&'a self, array: &str) -> impl Iterator<Item = u64> + 'a {
+        let stored = self.first_to_store.get(array);
+        stored.into_iter().flat_map(|stored| stored.keys().copied())
+    }
 }
 
 impl fmt::Display for StoreConflict {

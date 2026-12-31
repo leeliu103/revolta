@@ -62,6 +62,28 @@ pub(crate) enum CanonicalSolveError {
     Check(CanonicalCheckError),
 }
 
+impl CanonicalCoverage {
+    fn of(report: &EquivCheckReport) -> Self {
+        let (checked, total) = (report.elements_checked, report.elements_total);
+        if checked == total {
+            Self::Full { total }
+        } else {
+            Self::Sampled { checked, total }
+        }
+    }
+}
+
+impl CanonicalSolution {
+    /// Fold in the solution of a launch's next workgroup, `self` having solved those before
+    /// it.
+    pub(crate) fn merge(&mut self, later: Self) {
+        self.equiv_report.merge(later.equiv_report);
+        self.coverage = CanonicalCoverage::of(&self.equiv_report);
+        self.prep_times.unfold += later.prep_times.unfold;
+        self.prep_times.rewrite += later.prep_times.rewrite;
+    }
+}
+
 impl CanonicalBackend {
     pub fn with_sample(mut self, sample: u64) -> Self {
         self.options.sample = sample;
@@ -232,17 +254,7 @@ fn check_symbolic_outputs(
             }
 
             let EquivOutcome::NotEquivalent { mismatches } = &report.outcome else {
-                let coverage = if report.elements_checked == report.elements_total {
-                    CanonicalCoverage::Full {
-                        total: report.elements_total,
-                    }
-                } else {
-                    CanonicalCoverage::Sampled {
-                        checked: report.elements_checked,
-                        total: report.elements_total,
-                    }
-                };
-                return Ok((coverage, report, rewrite_time));
+                return Ok((CanonicalCoverage::of(&report), report, rewrite_time));
             };
 
             let mismatched_elements: Vec<Element> = mismatches
