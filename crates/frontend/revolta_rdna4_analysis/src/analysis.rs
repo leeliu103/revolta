@@ -3,9 +3,11 @@
 use std::fmt;
 
 use revolta_expr::FullOutputs;
+use revolta_graph::{AbortCause, EventGraph, InstructionInfo, ProgramPoint, Provenance, ThreadIdx};
 
 use crate::eval::{ArrayDef, EvalError, Interpreter, Terminal, WorkgroupLaunch};
 use crate::frontend::ast::Kernel;
+use crate::ir::LoweredKernel;
 use crate::lower::{LowerError, lower_kernel};
 
 /// Errors that prevent the execution from starting at all.
@@ -44,6 +46,9 @@ pub struct AnalysisResult {
     pub terminal: Terminal,
     /// Written output values; absent if execution aborted.
     pub symbolic_outputs: Option<FullOutputs>,
+    /// The execution's event graph, one thread per wave: its exits. Global memory accesses are
+    /// not recorded.
+    pub graph: EventGraph,
 }
 
 /// What one analysis of a kernel runs under: the workgroup launch, the argument buffer at
@@ -64,17 +69,56 @@ pub fn analyze(
     arrays: &[ArrayDef],
 ) -> Result<AnalysisResult, AnalysisError> {
     let lowered = lower_kernel(kernel)?;
-    let mut interp = Interpreter::new(&lowered, launch, kernarg, arrays)?;
+    let provenance = provenance(&lowered, launch);
+    let mut interp = Interpreter::new(&lowered, launch, kernarg, arrays, provenance)?;
     let terminal = interp.run(&lowered);
+    let (graph, outputs) = interp.finish(graph_terminal(&terminal));
 
     let symbolic_outputs = match terminal {
-        Terminal::Completed => Some(interp.finish()),
+        Terminal::Completed => Some(outputs),
         Terminal::Aborted { .. } => None,
     };
     Ok(AnalysisResult {
         terminal,
         symbolic_outputs,
+        graph,
     })
+}
+
+/// How the event graph's trace ends for an execution that ended in `terminal`.
+fn graph_terminal(terminal: &Terminal) -> revolta_graph::Terminal {
+    match terminal {
+        Terminal::Completed => revolta_graph::Terminal::Completed,
+        Terminal::Aborted { wave, pc, error } => revolta_graph::Terminal::Aborted {
+            thread: Some(ThreadIdx(wave.0)),
+            pc: Some(ProgramPoint(pc.0)),
+            cause: match error {
+                EvalError::UnsupportedInstruction => AbortCause::Unsupported,
+                _ => AbortCause::Error,
+            },
+            reason: error.to_string(),
+        },
+    }
+}
+
+/// The launch and target this analysis executes under.
+pub(crate) fn provenance(lowered: &LoweredKernel, launch: &WorkgroupLaunch) -> Provenance {
+    let instructions = lowered
+        .instructions
+        .values()
+        .map(|instruction| InstructionInfo {
+            kind: instruction.name(),
+            span: None,
+        })
+        .collect();
+    Provenance {
+        kernel: lowered.name.clone(),
+        block_dim: launch.workgroup_size,
+        grid_dim: launch.grid_size,
+        thread_description: Some("waves of 32"),
+        targets: vec![lowered.target.clone()],
+        instructions,
+    }
 }
 
 #[cfg(test)]
@@ -132,12 +176,24 @@ mod tests {
     }
 
     #[test]
+    fn the_graph_records_the_exit_of_each_wave() {
+        let result = analyze_copy(COPY, 0x3000).unwrap();
+        let exits = "e0 t0 pc6 exit\ne1 t1 pc6 exit\nterminal completed";
+
+        assert_eq!(result.graph.threads(), 2);
+        assert!(result.graph.dump().contains(exits));
+    }
+
+    #[test]
     fn an_aborted_run_has_no_outputs() {
         let without_wait = COPY.replace("s_wait_loadcnt 0x0", "");
         let result = analyze_copy(&without_wait, 0x3000).unwrap();
+        let abort =
+            "terminal aborted error t0 pc4: vector register v1 in lane 0 has a pending load";
 
         assert!(matches!(result.terminal, Terminal::Aborted { .. }));
         assert!(result.symbolic_outputs.is_none());
+        assert!(result.graph.dump().contains(abort));
     }
 
     #[test]

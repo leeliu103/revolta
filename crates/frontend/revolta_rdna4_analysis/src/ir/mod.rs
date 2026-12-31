@@ -110,3 +110,17 @@ pub enum LoweredInstr {
     },
     EndPgm,
 }
+
+impl LoweredInstr {
+    /// The instruction's family, as the event graph's provenance names it.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::ScalarLoad { .. } => "s_load",
+            Self::BinOp { .. } => "vector op",
+            Self::GlobalLoad { .. } => "global_load",
+            Self::GlobalStore { .. } => "global_store",
+            Self::WaitCnt { .. } => "s_wait",
+            Self::EndPgm => "s_endpgm",
+        }
+    }
+}

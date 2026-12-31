@@ -3,6 +3,7 @@
 use id_collections::IdVec;
 use revolta_expr::FullOutputs;
 use revolta_expr::symbolic_full::ExprArena;
+use revolta_graph::{EventGraph, GraphBuilder, Provenance};
 
 use crate::ir::{InstrId, LoweredInstr, LoweredKernel};
 
@@ -14,12 +15,13 @@ use super::scalar::KernargBuffer;
 use super::wave::{LANES, Status, WaveId, WaveState};
 
 /// The selected workgroup's symbolic state: one `WaveState` per wave, holding registers whose
-/// values are expressions of `arena`.
+/// values are expressions of `arena`, plus the execution's event graph.
 pub(crate) struct Interpreter<'a> {
     pub(super) arena: ExprArena,
     pub(super) kernarg: KernargBuffer<'a>,
     pub(super) global: GlobalMemory,
     pub(super) waves: IdVec<WaveId, WaveState>,
+    pub(super) graph: GraphBuilder,
 }
 
 /// How the execution of the selected workgroup ended.
@@ -37,12 +39,14 @@ pub enum Terminal {
 
 impl<'a> Interpreter<'a> {
     /// Launch the selected workgroup with `kernarg` as the argument buffer at
-    /// `launch.kernarg_address` and `arrays` in global memory.
+    /// `launch.kernarg_address` and `arrays` in global memory, recording the execution's graph
+    /// under `provenance`.
     pub(crate) fn new(
         kernel: &LoweredKernel,
         launch: &WorkgroupLaunch,
         kernarg: &'a [u8],
         arrays: &[ArrayDef],
+        provenance: Provenance,
     ) -> Result<Self, EvalError> {
         let mut arena = ExprArena::new();
         let waves = initialize_waves(kernel, launch, &mut arena)?;
@@ -51,12 +55,14 @@ impl<'a> Interpreter<'a> {
             bytes: kernarg,
         };
         let global = GlobalMemory::new(arrays, &kernarg, &mut arena)?;
+        let graph = GraphBuilder::new(provenance, waves.len() as u32);
 
         Ok(Self {
             arena,
             kernarg,
             global,
             waves,
+            graph,
         })
     }
 
@@ -92,6 +98,7 @@ impl<'a> Interpreter<'a> {
 
         match instruction {
             LoweredInstr::EndPgm => {
+                self.record_exit(wave, pc);
                 self.waves[wave].status = Status::Exited;
                 return Ok(());
             }
@@ -162,9 +169,12 @@ impl<'a> Interpreter<'a> {
         }
     }
 
-    /// The output elements, together with the arena holding their expressions.
-    pub(crate) fn finish(self) -> FullOutputs {
-        self.global.into_outputs(self.arena)
+    /// The event graph and output elements, together with the arena holding their expressions.
+    pub(crate) fn finish(self, terminal: revolta_graph::Terminal) -> (EventGraph, FullOutputs) {
+        (
+            self.graph.finish(terminal),
+            self.global.into_outputs(self.arena),
+        )
     }
 
     /// `s_wait_loadcnt outstanding`: every vector load but the last `outstanding` completes, in
@@ -227,6 +237,11 @@ mod tests {
         lower_kernel(&parse_kernel(source, "copy").unwrap()).unwrap()
     }
 
+    fn interpreter(kernel: &LoweredKernel, arrays: &[ArrayDef]) -> Interpreter<'static> {
+        let provenance = crate::analysis::provenance(kernel, &LAUNCH);
+        Interpreter::new(kernel, &LAUNCH, &KERNARG, arrays, provenance).unwrap()
+    }
+
     /// Execute the instructions at `steps` in the second wave.
     fn run(
         interp: &mut Interpreter,
@@ -251,7 +266,7 @@ mod tests {
     /// Run the kernel on arrays of `len` elements: how it ended, and the elements of `out`.
     fn run_kernel(source: &str, len: u64) -> (Terminal, Vec<(u64, String)>) {
         let kernel = lower(source);
-        let mut interp = Interpreter::new(&kernel, &LAUNCH, &KERNARG, &arrays(len)).unwrap();
+        let mut interp = interpreter(&kernel, &arrays(len));
         let terminal = interp.run(&kernel);
 
         let outputs = interp.global.outputs(&interp.arena);
@@ -303,7 +318,7 @@ mod tests {
     #[test]
     fn the_shift_turns_each_work_item_id_into_a_byte_offset() {
         let kernel = lower(COPY);
-        let mut interp = Interpreter::new(&kernel, &LAUNCH, &KERNARG, &[]).unwrap();
+        let mut interp = interpreter(&kernel, &[]);
 
         run(&mut interp, &kernel, &[1]).unwrap();
         let offset = |lane| {
@@ -317,7 +332,7 @@ mod tests {
     #[test]
     fn copies_each_input_element_to_the_output() {
         let kernel = lower(COPY);
-        let mut interp = Interpreter::new(&kernel, &LAUNCH, &KERNARG, &arrays(64)).unwrap();
+        let mut interp = interpreter(&kernel, &arrays(64));
 
         // Up to the load, whose destination v1 is pending.
         run(&mut interp, &kernel, &[0, 1, 2, 3]).unwrap();
@@ -351,7 +366,7 @@ mod tests {
             )
             .replace("s_wait_loadcnt 0x0", "s_wait_loadcnt 0x1");
         let kernel = lower(&two_loads);
-        let mut interp = Interpreter::new(&kernel, &LAUNCH, &KERNARG, &arrays(64)).unwrap();
+        let mut interp = interpreter(&kernel, &arrays(64));
 
         run(&mut interp, &kernel, &[0, 1, 2, 3, 4, 5]).unwrap();
         let pending = EvalError::PendingVgpr {
@@ -367,7 +382,7 @@ mod tests {
     fn rejects_loads_and_stores_it_cannot_execute() {
         let kernel = lower(COPY);
         let outcome = |len, steps: &[usize]| {
-            let mut interp = Interpreter::new(&kernel, &LAUNCH, &KERNARG, &arrays(len)).unwrap();
+            let mut interp = interpreter(&kernel, &arrays(len));
             run(&mut interp, &kernel, steps)
         };
 
