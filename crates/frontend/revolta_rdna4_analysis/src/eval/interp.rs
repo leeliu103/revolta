@@ -261,6 +261,7 @@ mod tests {
         workgroup_size: (64, 1, 1),
         workgroup_id: (0, 0, 0),
         grid_size: (1, 1, 1),
+        dynamic_lds_bytes: 0,
     };
 
     /// The copy kernel's arguments: the addresses of `in`, 0x2000, and of `out`, 0x3000.

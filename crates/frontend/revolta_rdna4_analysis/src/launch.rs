@@ -6,6 +6,7 @@
 //! {
 //!   "block": 64,
 //!   "grid": [2, 1, 1],
+//!   "dynamic_shared_bytes": 0,
 //!   "arrays": [
 //!     {"name": "a",   "kind": "in",  "dtype": "f32", "shape": [64]},
 //!     {"name": "out", "kind": "out", "dtype": "f16", "shape": [64]}
@@ -37,6 +38,8 @@ struct RawLaunch {
     block: Dims,
     grid: Option<Dims>,
     #[serde(default)]
+    dynamic_shared_bytes: u64,
+    #[serde(default)]
     arrays: Vec<launch::Array>,
     #[serde(default)]
     params: Vec<launch::Param>,
@@ -51,6 +54,8 @@ impl Rdna4AnalysisConfig {
         let grid_size = raw
             .grid
             .map_or(Ok((1, 1, 1)), |grid| grid.resolve("grid"))?;
+        let dynamic_lds_bytes = u32::try_from(raw.dynamic_shared_bytes)
+            .map_err(|_| "`dynamic_shared_bytes` does not fit 32 bits".to_string())?;
 
         let arrays: Vec<ArrayDef> = launch::lay_out(raw.arrays)?
             .into_iter()
@@ -70,6 +75,7 @@ impl Rdna4AnalysisConfig {
             workgroup_size,
             workgroup_id: (0, 0, 0),
             grid_size,
+            dynamic_lds_bytes,
         };
 
         Ok(Rdna4AnalysisConfig {
@@ -156,7 +162,7 @@ mod tests {
     #[test]
     fn reads_the_documented_example() {
         let config = config(
-            r#"{"kernel": "k", "block": 64, "grid": [2],
+            r#"{"kernel": "k", "block": 64, "grid": [2], "dynamic_shared_bytes": 32768,
                 "arrays": [
                     {"name": "a", "kind": "in", "dtype": "f32", "shape": [64]},
                     {"name": "out", "kind": "out", "dtype": "f16", "shape": [64]}
@@ -167,6 +173,7 @@ mod tests {
 
         assert_eq!(config.launch.workgroup_size, (64, 1, 1));
         assert_eq!(config.launch.grid_size, (2, 1, 1));
+        assert_eq!(config.launch.dynamic_lds_bytes, 32768);
         assert_eq!(config.arrays[1].kind, ArrayKind::Output);
         assert_eq!(config.arrays[1].element, Element::F16);
 

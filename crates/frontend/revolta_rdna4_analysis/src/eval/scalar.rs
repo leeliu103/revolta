@@ -313,6 +313,7 @@ mod tests {
         workgroup_size: (32, 1, 1),
         workgroup_id: (0, 0, 0),
         grid_size: (1, 1, 1),
+        dynamic_lds_bytes: 0,
     };
 
     fn lower(source: &str) -> LoweredKernel {

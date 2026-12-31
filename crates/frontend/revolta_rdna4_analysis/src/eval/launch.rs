@@ -21,6 +21,9 @@ pub struct WorkgroupLaunch {
     pub workgroup_id: (u32, u32, u32),
     /// Number of workgroups along X, Y, and Z in the grid.
     pub grid_size: (u32, u32, u32),
+    /// LDS bytes the dispatch allocates past the descriptor's fixed group segment, as
+    /// Triton's launcher allocates its kernels' shared memory.
+    pub dynamic_lds_bytes: u32,
 }
 
 /// Create every wave of the workgroup at the kernel's first instruction, with the requested
@@ -191,6 +194,7 @@ mod tests {
             workgroup_size: (workitems, 1, 1),
             workgroup_id: (0, 0, 0),
             grid_size: (1, 1, 1),
+            dynamic_lds_bytes: 0,
         }
     }
 
