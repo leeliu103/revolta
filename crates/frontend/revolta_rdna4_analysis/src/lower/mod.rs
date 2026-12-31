@@ -7,7 +7,7 @@ use id_collections::IdVec;
 
 use crate::frontend::ast::{Instruction, Kernel, Operand, RegFile};
 use crate::ir::{
-    self, BufferAddress, BufferImmOffset, BufferLoadDst, GlobalAddress, GlobalLoadDst,
+    self, BufferAddress, BufferImmOffset, BufferLoadDst, DualHalf, GlobalAddress, GlobalLoadDst,
     GlobalStoreSrc, LoweredInstr, LoweredKernel, ScalarCmpOp, ScalarLoadDst, ScalarSrc,
     ScalarSrc64, Sgpr, Vgpr, Vop3Src,
 };
@@ -92,6 +92,9 @@ const UNKNOWN_OPCODE: &str = "unsupported instruction";
 
 fn lower_instruction(instruction: &Instruction) -> Result<LoweredInstr, &'static str> {
     use LoweredInstr::*;
+    if let Some(second) = &instruction.second {
+        return lower_dual(instruction, second);
+    }
     match (instruction.opcode.as_str(), instruction.operands.as_slice()) {
         ("s_load_b64", [dst, base, offset]) => lower_scalar_load(
             sgprs(dst)
@@ -357,26 +360,72 @@ fn scalar_source64_and_word(
 
 /// Each source is a register or a constant.
 fn lower_bin_op(op: ir::BinOp, operands: &[Operand]) -> Result<LoweredInstr, &'static str> {
-    let [dst, src0, src1] = operands else {
-        return Err("unsupported operand count");
-    };
+    let (dst, src0, src1) = bin_operands(operands)?;
     Ok(LoweredInstr::BinOp {
         op,
-        dst: vgpr(dst).ok_or("expected one destination VGPR")?,
-        src0: vop3_src(src0).ok_or("expected a VGPR, an SGPR or a constant first source")?,
-        src1: vop3_src(src1).ok_or("expected a VGPR, an SGPR or a constant second source")?,
+        dst,
+        src0,
+        src1,
     })
 }
 
+fn bin_operands(operands: &[Operand]) -> Result<(Vgpr, Vop3Src, Vop3Src), &'static str> {
+    let [dst, src0, src1] = operands else {
+        return Err("unsupported operand count");
+    };
+    Ok((
+        vgpr(dst).ok_or("expected one destination VGPR")?,
+        vop3_src(src0).ok_or("expected a VGPR, an SGPR or a constant first source")?,
+        vop3_src(src1).ok_or("expected a VGPR, an SGPR or a constant second source")?,
+    ))
+}
+
+/// The encoding takes one even and one odd destination, so the two writes never meet.
+fn lower_dual(first: &Instruction, second: &Instruction) -> Result<LoweredInstr, &'static str> {
+    let halves = [lower_dual_half(first)?, lower_dual_half(second)?];
+    if halves[0].dst().0 % 2 == halves[1].dst().0 % 2 {
+        return Err("one dst register must be even and the other odd");
+    }
+    Ok(LoweredInstr::Dual { halves })
+}
+
+/// A half of a dual instruction takes the operands of the single instruction it stands for.
+fn lower_dual_half(half: &Instruction) -> Result<DualHalf, &'static str> {
+    let bin = |op| {
+        let (dst, src0, src1) = bin_operands(&half.operands)?;
+        Ok(DualHalf::Bin {
+            op,
+            dst,
+            src0,
+            src1,
+        })
+    };
+    match half.opcode.as_str() {
+        "v_dual_mov_b32" => {
+            let (dst, src) = unary_operands(&half.operands)?;
+            let op = ir::UnaryOp::Mov32;
+            Ok(DualHalf::Unary { op, dst, src })
+        }
+        "v_dual_and_b32" => bin(ir::BinOp::And32),
+        "v_dual_lshlrev_b32" => bin(ir::BinOp::LShlRev32),
+        "v_dual_add_nc_u32" => bin(ir::BinOp::AddU32),
+        _ => Err(UNKNOWN_OPCODE),
+    }
+}
+
 fn lower_unary_op(op: ir::UnaryOp, operands: &[Operand]) -> Result<LoweredInstr, &'static str> {
+    let (dst, src) = unary_operands(operands)?;
+    Ok(LoweredInstr::UnaryOp { op, dst, src })
+}
+
+fn unary_operands(operands: &[Operand]) -> Result<(Vgpr, Vop3Src), &'static str> {
     let [dst, src] = operands else {
         return Err("unsupported operand count");
     };
-    Ok(LoweredInstr::UnaryOp {
-        op,
-        dst: vgpr(dst).ok_or("expected one destination VGPR")?,
-        src: vop3_src(src).ok_or("expected a VGPR, an SGPR or a 32-bit constant source")?,
-    })
+    Ok((
+        vgpr(dst).ok_or("expected one destination VGPR")?,
+        vop3_src(src).ok_or("expected a VGPR, an SGPR or a 32-bit constant source")?,
+    ))
 }
 
 /// From GFX10 on, a VOP3 source is a register, an inline constant or a 32-bit literal.
@@ -708,6 +757,57 @@ mod tests {
         assert_eq!(
             error("buffer_load_b128 v[132:135], v160, s[0:3], null"),
             form
+        );
+    }
+
+    #[test]
+    fn lowers_a_dual_instruction_into_two_halves() {
+        let dual = |line: &str| COPY.replace("v_lshlrev_b32_e32 v0, 2, v0", line);
+        let halves = |line: &str| match lower(&dual(line)).unwrap().instructions.as_slice()[1] {
+            Dual { halves } => halves,
+            ref other => panic!("expected a dual instruction, not {other:?}"),
+        };
+        let zero = |dst| DualHalf::Unary {
+            op: ir::UnaryOp::Mov32,
+            dst: Vgpr(dst),
+            src: Vop3Src::Vgpr(Vgpr(8)),
+        };
+        let second = |op, dst, constant, src1| DualHalf::Bin {
+            op,
+            dst: Vgpr(dst),
+            src0: Vop3Src::Inline(constant),
+            src1: Vop3Src::Vgpr(Vgpr(src1)),
+        };
+
+        // Each half is the single instruction it stands for.
+        let and = "v_dual_mov_b32 v19, v8 :: v_dual_and_b32 v0, 0x810, v0";
+        assert_eq!(
+            halves(and),
+            [zero(19), second(ir::BinOp::And32, 0, 0x810, 0)]
+        );
+        let shift = "v_dual_mov_b32 v24, v8 :: v_dual_lshlrev_b32 v173, 1, v12";
+        let shifted = second(ir::BinOp::LShlRev32, 173, 1, 12);
+        assert_eq!(halves(shift), [zero(24), shifted]);
+        let add = "v_dual_mov_b32 v26, v8 :: v_dual_add_nc_u32 v175, 0, v1";
+        assert_eq!(
+            halves(add),
+            [zero(26), second(ir::BinOp::AddU32, 175, 0, 1)]
+        );
+        let moves = "v_dual_mov_b32 v31, v8 :: v_dual_mov_b32 v32, v8";
+        assert_eq!(halves(moves), [zero(31), zero(32)]);
+
+        // The encoding takes one even and one odd destination.
+        assert_eq!(
+            instruction_error(&dual("v_dual_mov_b32 v2, 0 :: v_dual_mov_b32 v4, 0")),
+            (
+                1,
+                "v_dual_mov_b32".into(),
+                "one dst register must be even and the other odd"
+            )
+        );
+        assert_eq!(
+            instruction_error(&dual("v_dual_mov_b32 v1, 0 :: v_lshlrev_b32_e32 v0, 2, v0")),
+            (1, "v_dual_mov_b32".into(), "unsupported instruction")
         );
     }
 

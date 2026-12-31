@@ -18,6 +18,8 @@ pub struct Kernel {
 pub struct Instruction {
     pub opcode: String,
     pub operands: Vec<Operand>,
+    /// The second half of a dual instruction, written after `::` on the same line.
+    pub second: Option<Box<Instruction>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

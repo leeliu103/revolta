@@ -1,14 +1,15 @@
 //! Vector ALU arithmetic: the value of a unary, binary or ternary operation in one
 //! lane.
 
-use revolta_expr::symbolic_full::{ExprArena, ExprId, Type, Width};
+use revolta_expr::symbolic_full::{self, ExprArena, ExprId, Type, Width};
 
-use crate::ir::{BinOp, TernaryOp, UnaryOp, Vop3Src};
+use crate::ir::{BinOp, DualHalf, TernaryOp, UnaryOp, Vgpr, Vop3Src};
 
 use super::EvalError;
 use super::wave::{WaveRegisters, concrete_word};
 
 const B32: Type = Type::Bits(Width(32));
+const U32: Type = Type::Int(symbolic_full::Signedness::Unsigned, Width(32));
 
 /// `src0 op src1` in `lane`, each source read as a word.
 pub(super) fn evaluate_bin_op(
@@ -30,6 +31,10 @@ pub(super) fn evaluate_bin_op(
         BinOp::Xor32 => arena.bit_xor(B32, a, b),
         BinOp::LShlRev32 => shl32(arena, b, a),
         BinOp::LShrRev32 => lshr32(arena, b, a),
+        BinOp::AddU32 => {
+            let sum = arena.add(U32, a, b);
+            low_word(arena, sum)
+        }
     })
 }
 
@@ -46,6 +51,22 @@ pub(super) fn evaluate_unary_op(
     Ok(match op {
         UnaryOp::Mov32 => a,
     })
+}
+
+/// The destination and the value of one half of a dual instruction in `lane`.
+pub(super) fn evaluate_dual_half(
+    arena: &mut ExprArena,
+    registers: &WaveRegisters,
+    lane: usize,
+    half: DualHalf,
+) -> Result<(Vgpr, ExprId), EvalError> {
+    let value = match half {
+        DualHalf::Unary { op, src, .. } => evaluate_unary_op(arena, registers, lane, op, src)?,
+        DualHalf::Bin { op, src0, src1, .. } => {
+            evaluate_bin_op(arena, registers, lane, op, src0, src1)?
+        }
+    };
+    Ok((half.dst(), value))
 }
 
 /// `op(srcs)` in `lane`, each source read as a word.
@@ -254,6 +275,15 @@ mod tests {
 
         assert_eq!(word_op(&mut arena, BinOp::Xor32, 64, 0x45), Some(5));
         assert_eq!(word_op(&mut arena, BinOp::Xor32, 64, 5), Some(0x45));
+    }
+
+    #[test]
+    fn adds_words_and_wraps() {
+        let mut arena = ExprArena::new();
+
+        assert_eq!(word_op(&mut arena, BinOp::AddU32, 32, 8), Some(40));
+        let wrapped = word_op(&mut arena, BinOp::AddU32, 0x12_3456, 0xffff_ffff);
+        assert_eq!(wrapped, Some(0x12_3455));
     }
 
     #[test]

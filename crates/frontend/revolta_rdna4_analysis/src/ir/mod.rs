@@ -209,6 +209,8 @@ pub enum BinOp {
     LShlRev32,
     /// The logical `src1 >> src0`.
     LShrRev32,
+    /// The low word of `src0 + src1`.
+    AddU32,
 }
 
 /// A VOP1 operation of one source, which reads it as a word.
@@ -227,6 +229,30 @@ pub enum TernaryOp {
     AndOr32,
     /// Bit-field extract `(src0 >> src1) & ((1 << src2) - 1)`, sign-extended from its top bit.
     BfeI32,
+}
+
+/// One half of a dual instruction: an operation and the VGPR it writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DualHalf {
+    Unary {
+        op: UnaryOp,
+        dst: Vgpr,
+        src: Vop3Src,
+    },
+    Bin {
+        op: BinOp,
+        dst: Vgpr,
+        src0: Vop3Src,
+        src1: Vop3Src,
+    },
+}
+
+impl DualHalf {
+    pub fn dst(&self) -> Vgpr {
+        match *self {
+            Self::Unary { dst, .. } | Self::Bin { dst, .. } => dst,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -301,6 +327,11 @@ pub enum LoweredInstr {
         dst: Vgpr,
         srcs: [Vop3Src; 3],
     },
+    /// Two operations issued as one instruction: in each lane both halves read their sources
+    /// before either writes.
+    Dual {
+        halves: [DualHalf; 2],
+    },
     GlobalLoad {
         dst: GlobalLoadDst,
         address: GlobalAddress,
@@ -340,6 +371,7 @@ impl LoweredInstr {
             Self::BinOp { .. } => "vector op",
             Self::UnaryOp { .. } => "vector op (1 source)",
             Self::TernaryOp { .. } => "vector op (3 sources)",
+            Self::Dual { .. } => "vector op (dual)",
             Self::GlobalLoad { .. } => "global_load",
             Self::BufferLoad { .. } => "buffer_load",
             Self::GlobalStore { .. } => "global_store",
