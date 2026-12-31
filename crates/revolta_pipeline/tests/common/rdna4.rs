@@ -5,6 +5,7 @@
 use std::fmt::Write as _;
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use revolta_expr::SymbolicOutputs;
 use revolta_graph::{GraphConclusion, GraphReport, check_graph};
@@ -260,6 +261,7 @@ pub fn run_copy(source: &str) -> Rdna4Checked {
 }
 
 pub const GEMM_FP16_DIMS: [u64; 3] = [256, 128, 512];
+pub const GEMM_FP16_2X2_DIMS: [u64; 3] = [512, 256, 512];
 
 /// Run `source`, the text of the f16 GEMM `tests/rdna4/success/gemm_fp16.s`, on its workgroup
 /// of eight waves: `C[M, N] = A[M, K] @ B[N, K]^T` at `GEMM_FP16_DIMS`, with B shared through
@@ -294,6 +296,47 @@ pub fn run_gemm_fp16(source: &str) -> Rdna4Checked {
         &kernarg(&arrays),
         &arrays,
     )
+}
+
+/// Run `verify` on the f16 GEMM text `source` as the pipeline launches it, in a fresh file as
+/// the pipeline reads a kernel from one: `C[M, N] = A[M, K] @ B[N, K]^T` at `[m, n, k]`, with
+/// one workgroup of eight waves for each tile of `GEMM_FP16_DIMS`' rows and columns of C.
+pub fn with_gemm_fp16_launch<T>(
+    source: &str,
+    [m, n, k]: [u64; 3],
+    verify: impl FnOnce(&KernelInput) -> T,
+) -> T {
+    static LAUNCHES: AtomicUsize = AtomicUsize::new(0);
+    let [tile_m, tile_n, _] = GEMM_FP16_DIMS;
+    let launch = json!({
+        "block": 256,
+        "grid": [(m / tile_m) * (n / tile_n)],
+        "dynamic_shared_bytes": 32768,
+        "arrays": [
+            {"name": "A", "kind": "in", "dtype": "f16", "shape": [m, k]},
+            {"name": "B", "kind": "in", "dtype": "f16", "shape": [n, k]},
+            {"name": "C", "kind": "out", "dtype": "f16", "shape": [m, n]},
+        ],
+        "params": [{"ptr": "A"}, {"ptr": "B"}, {"ptr": "C"}],
+    });
+
+    let dir = std::env::temp_dir().join(format!(
+        "revolta-rdna4-{}-{}",
+        std::process::id(),
+        LAUNCHES.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let kernel_path = dir.join("gemm_fp16.s");
+    std::fs::write(&kernel_path, source).unwrap();
+
+    let input = KernelInput {
+        kernel_path,
+        kernel_name: None,
+        launch_source: LaunchSource::InlineJson(launch.to_string()),
+    };
+    let result = verify(&input);
+    std::fs::remove_dir_all(&dir).unwrap();
+    result
 }
 
 /// The last LDS store of each of the f16 GEMM's two barrier exchanges. Behind it the wave waits

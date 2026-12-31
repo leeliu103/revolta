@@ -14,7 +14,8 @@ use revolta_pipeline::{PipelineError, StoreConflict, WorkgroupsAnalyzed, verify_
 use revolta_rdna4_analysis::Terminal;
 
 use common::rdna4::{
-    Rdna4Checked, copy_launch, gemm_fp16_without, rdna4_fixture, run_copy, run_gemm_fp16,
+    GEMM_FP16_2X2_DIMS, Rdna4Checked, copy_launch, gemm_fp16_without, rdna4_fixture, run_copy,
+    run_gemm_fp16, with_gemm_fp16_launch,
 };
 
 /// Run the copy kernel on 1024 bytes of LDS with `lines` in front of its store, `v2` holding
@@ -236,4 +237,27 @@ fn copy_stores_of_two_workgroups_to_one_output_conflict() {
         total: 3,
     };
     assert_eq!(kernel.workgroups, until_second);
+}
+
+// Test that the 2 x 2-tile GEMM is rejected once its workgroups store one tile: with each
+// workgroup's index in its group taken as zero, all four compute the first tile, and the
+// second workgroup stores the first's elements.
+#[test]
+fn gemm_fp16_2x2_stores_of_two_workgroups_to_one_tile_conflict() {
+    let index = "\ts_sub_co_i32 s15, ttmp9, s2\n";
+    let source = rdna4_fixture!("success/gemm_fp16_2x2");
+    assert_eq!(source.matches(index).count(), 1);
+
+    let first_tile = source.replace(index, "\ts_sub_co_i32 s15, s2, s2\n");
+    let error = with_gemm_fp16_launch(&first_tile, GEMM_FP16_2X2_DIMS, verify_race).unwrap_err();
+    let PipelineError::StoreConflict { conflict, .. } = error else {
+        panic!("expected a store conflict, got {error}");
+    };
+
+    let expected = StoreConflict {
+        array: "C".into(),
+        index: 0,
+        workgroups: [0, 1],
+    };
+    assert_eq!(conflict, expected);
 }

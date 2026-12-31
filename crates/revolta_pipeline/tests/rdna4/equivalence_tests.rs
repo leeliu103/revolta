@@ -11,7 +11,10 @@ use revolta_pipeline::{
 
 use crate::common;
 
-use common::rdna4::{GEMM_FP16_DIMS, copy_launch, rdna4_fixture, run_gemm_fp16};
+use common::rdna4::{
+    GEMM_FP16_2X2_DIMS, GEMM_FP16_DIMS, copy_launch, rdna4_fixture, run_gemm_fp16,
+    with_gemm_fp16_launch,
+};
 
 const GEMM_SPEC: &str =
     include_str!("../../../backend/revolta_equivalence/tests/specs/matmul_transposed.spec");
@@ -71,6 +74,83 @@ fn rdna4_gemm_fp16_against_the_product_with_b_untransposed_is_refuted() {
         ),
         "expected a confirmed difference, got {verdict:?}"
     );
+}
+
+/// The f16 GEMM text `source` at `dims` through the pipeline: each workgroup's tile of C
+/// against `GEMM_SPEC` on its first `sample` outputs (0 = all), once its run verified.
+fn verify_gemm_fp16(
+    source: &str,
+    dims: [u64; 3],
+    sample: u64,
+) -> Result<KernelVerification<CanonicalSolution>, PipelineError> {
+    let [m, n, k] = dims;
+    let spec = SpecInput {
+        source: SpecSource::SpecTextOrFilePath(GEMM_SPEC.to_string()),
+        dims: HashMap::from([("M".into(), m), ("N".into(), n), ("K".into(), k)]),
+    };
+    let backend = CanonicalBackend::default().with_sample(sample);
+    with_gemm_fp16_launch(source, dims, |launch| {
+        verify_kernel_canonical(launch, &spec, &backend)
+    })
+}
+
+// The first row of each workgroup's 256 x 128 tile, once the four workgroups stored every
+// element of C between them, none twice: every element is checked by
+// `rdna4_gemm_fp16_2x2_matches_its_specification_everywhere`.
+#[test]
+fn rdna4_gemm_fp16_2x2_matches_its_specification_on_the_first_row_of_each_tile() {
+    let source = rdna4_fixture!("success/gemm_fp16_2x2");
+    let verified = verify_gemm_fp16(source, GEMM_FP16_2X2_DIMS, 128).unwrap();
+
+    let all = WorkgroupsAnalyzed {
+        analyzed: 4,
+        total: 4,
+    };
+    assert_eq!(verified.kernel.workgroups, all);
+    let first_rows = CanonicalCoverage::Sampled {
+        checked: 512,
+        total: 131072,
+    };
+    assert_eq!(verified.solution.coverage, first_rows);
+}
+
+#[test]
+#[ignore = "checks all 131,072 outputs; run with --ignored in release"]
+fn rdna4_gemm_fp16_2x2_matches_its_specification_everywhere() {
+    let source = rdna4_fixture!("success/gemm_fp16_2x2");
+    let verified = verify_gemm_fp16(source, GEMM_FP16_2X2_DIMS, 0).unwrap();
+    assert_eq!(
+        verified.solution.coverage,
+        CanonicalCoverage::Full { total: 131072 }
+    );
+}
+
+// A tile's rows of B start 128 rows after the previous tile's: with 64 instead, the first
+// tile column, whose offset is zero, still matches, and the third workgroup, the first of the
+// second tile column, is refuted at its first element.
+#[test]
+fn rdna4_gemm_fp16_2x2_with_a_wrong_offset_into_b_is_refuted_in_the_tile_it_moves() {
+    let offset = "\ts_lshl_b64 s[0:1], s[8:9], 17\n";
+    let source = rdna4_fixture!("success/gemm_fp16_2x2");
+    assert_eq!(source.matches(offset).count(), 1);
+
+    let halved = source.replace(offset, "\ts_lshl_b64 s[0:1], s[8:9], 16\n");
+    let error = verify_gemm_fp16(&halved, GEMM_FP16_2X2_DIMS, 1)
+        .err()
+        .unwrap();
+    let PipelineError::EquivalenceFailed { kernel, cause } = error else {
+        panic!("expected a difference from the spec, got {error}");
+    };
+
+    let until_third = WorkgroupsAnalyzed {
+        analyzed: 3,
+        total: 4,
+    };
+    assert_eq!(kernel.workgroups, until_third);
+    let EquivalenceFailure::Canonical(CanonicalCheckError::Refuted { refuted, .. }) = cause else {
+        panic!("expected a refuted element, got {cause}");
+    };
+    assert_eq!(refuted, [("C".to_string(), 128)]);
 }
 
 const COPY_SPEC: &str = "dim N; array in[N]; array out[N]; out[i] = in[i];";
