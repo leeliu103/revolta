@@ -13,6 +13,7 @@ use super::barrier::Barrier;
 use super::global::{ArrayDef, GlobalMemory};
 use super::launch::{WorkgroupLaunch, initialize_waves};
 use super::lds::Lds;
+use super::record::BarrierRecord;
 use super::scalar::KernargBuffer;
 use super::wave::{LANES, Status, WaveId, WaveState};
 
@@ -26,6 +27,7 @@ pub(crate) struct Interpreter<'a> {
     pub(super) waves: IdVec<WaveId, WaveState>,
     pub(super) barrier: Barrier,
     pub(super) graph: GraphBuilder,
+    pub(super) barrier_record: Option<BarrierRecord>,
 }
 
 /// How the execution of the selected workgroup ended.
@@ -81,6 +83,7 @@ impl<'a> Interpreter<'a> {
             waves,
             barrier: Barrier::default(),
             graph,
+            barrier_record: None,
         })
     }
 
@@ -122,9 +125,9 @@ impl<'a> Interpreter<'a> {
                 self.waves[wave].status = Status::Exited;
                 return Ok(());
             }
-            LoweredInstr::BarrierSignal => self.barrier_signal(wave)?,
+            LoweredInstr::BarrierSignal => self.barrier_signal(wave, pc)?,
             LoweredInstr::BarrierWait => {
-                if !self.barrier_wait(wave)? {
+                if !self.barrier_wait(wave, pc)? {
                     return Ok(()); // pc advances when the phase completes
                 }
             }

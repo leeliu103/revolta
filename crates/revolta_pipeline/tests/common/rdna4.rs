@@ -6,9 +6,67 @@ use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
 use revolta_expr::SymbolicOutputs;
-use revolta_graph::{GraphConclusion, check_graph};
+use revolta_graph::{GraphConclusion, GraphReport, check_graph};
 use revolta_rdna4_analysis::frontend::parse::parse_kernel;
-use revolta_rdna4_analysis::{ArrayDef, ArrayKind, Element, Terminal, WorkgroupLaunch, analyze};
+use revolta_rdna4_analysis::{
+    AnalysisResult, ArrayDef, ArrayKind, Element, Terminal, WorkgroupLaunch, analyze,
+};
+
+/// The source text of the RDNA 4 test kernel `tests/rdna4/<name>.s`.
+#[allow(unused_macros)]
+macro_rules! rdna4_fixture {
+    ($name:literal) => {
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/rdna4/",
+            $name,
+            ".s"
+        ))
+    };
+}
+#[allow(unused_imports)]
+pub(crate) use rdna4_fixture;
+
+/// One RDNA 4 kernel through the analysis stage and the graph branch.
+pub struct Rdna4Checked {
+    pub analysis: AnalysisResult,
+    pub report: GraphReport,
+}
+
+impl Rdna4Checked {
+    /// The run's outputs, which a test may compare only once the graph check concluded
+    /// `Verified` (so the run completed), the rule every PTX kernel's outputs meet too.
+    pub fn verified_outputs(self) -> SymbolicOutputs {
+        let conclusion = self.report.conclusion();
+        assert_eq!(
+            conclusion,
+            GraphConclusion::Verified,
+            "the graph check did not verify the kernel"
+        );
+        self.analysis
+            .symbolic_outputs
+            .expect("a verified run completed, so its outputs read back")
+            .lower()
+            .unwrap()
+    }
+}
+
+/// Run `kernel` of `source` (the fixture `file`) on the workgroup `launch` selects, with
+/// `kernarg` as its argument buffer, then check its graph; panics if the run cannot start.
+pub fn check_rdna4_launch(
+    file: &str,
+    source: &str,
+    kernel: &str,
+    launch: &WorkgroupLaunch,
+    kernarg: &[u8],
+    arrays: &[ArrayDef],
+) -> Rdna4Checked {
+    let parsed = parse_kernel(source, kernel).unwrap_or_else(|e| panic!("{file}: {e}"));
+    let analysis = analyze(&parsed, launch, kernarg, arrays)
+        .unwrap_or_else(|e| panic!("{file}: analysis cannot start: {e}"));
+    let report = check_graph(&analysis.graph);
+    Rdna4Checked { analysis, report }
+}
 
 const KERNARG_ADDRESS: u64 = 0x1000;
 pub const WORKITEMS: u32 = 64;
@@ -157,4 +215,22 @@ fn expect_file(path: &Path, actual: &str) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+/// Run `source`, the text of the copy kernel `tests/rdna4/success/copy.s`, on its workgroup of
+/// two waves, with a word of `in` and of `out` for each work-item.
+pub fn run_copy(source: &str) -> Rdna4Checked {
+    let arrays = [
+        array("in", 0x10000, ArrayKind::Input),
+        array("out", 0x20000, ArrayKind::Output),
+    ];
+    let launch = WorkgroupLaunch {
+        kernarg_address: KERNARG_ADDRESS,
+        workgroup_size: (WORKITEMS, 1, 1),
+        workgroup_id: (0, 0, 0),
+        grid_size: (1, 1, 1),
+        dynamic_lds_bytes: 0,
+    };
+    let kernarg = kernarg(&arrays);
+    check_rdna4_launch("success/copy.s", source, "copy", &launch, &kernarg, &arrays)
 }

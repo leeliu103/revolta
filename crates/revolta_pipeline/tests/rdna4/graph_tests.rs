@@ -1,0 +1,93 @@
+//! RDNA 4 kernels' event graphs through the graph branch. Each wave is a graph thread; each DS
+//! instruction is an async operation that branches off its wave at issue and joins it at the
+//! wait on `dscnt` that completes it; each barrier phase gathers the waves' signals into a
+//! generation that their waits resume from. Race-free kernels must conclude `Verified`, and
+//! racy ones must fail the memory-conflict check with the expected pair of accesses.
+
+use crate::common;
+
+use revolta_graph::{ConflictKind, GraphConclusion, Space};
+use revolta_rdna4_analysis::Terminal;
+
+use common::rdna4::{Rdna4Checked, rdna4_fixture, run_copy};
+
+/// Run the copy kernel on 1024 bytes of LDS with `lines` in front of its store, `v2` holding
+/// the offset of the lane's 16 bytes and `v3` that of its lane in the other wave.
+fn run_exchange(lines: &[&str]) -> Rdna4Checked {
+    let store = "global_store_b32 v0, v1, s[2:3]";
+    let addresses = ["v_lshl_or_b32 v2, v0, 2, 0", "v_xor_b32_e32 v3, 512, v2"];
+    let lines = [&addresses, lines, &[store]].concat();
+
+    let source = rdna4_fixture!("success/copy")
+        .replace(
+            "group_segment_fixed_size 0",
+            "group_segment_fixed_size 1024",
+        )
+        .replace(store, &lines.join("\n\t"));
+    run_copy(&source)
+}
+
+/// Element 0 of `out`, once the graph check verified `run`.
+fn first_output(run: Rdna4Checked) -> String {
+    let outputs = run.verified_outputs();
+    outputs.arena.display_expr(outputs.outputs[0].1[0].1)
+}
+
+/// The pairs of waves whose accesses conflict in `run`, the earlier access's wave first, once
+/// the graph check rejected the completed run for conflicts of `kind` alone, each in `space`
+/// between effects of `op`.
+fn races(run: &Rdna4Checked, kind: ConflictKind, space: Space, op: &str) -> Vec<(u32, u32)> {
+    let graph = &run.analysis.graph;
+    let pairs = run.report.conflicts.violations();
+    assert_eq!(run.analysis.terminal, Terminal::Completed);
+    assert_eq!(run.report.conclusion(), GraphConclusion::Rejected);
+
+    let mut waves = Vec::new();
+    for c in pairs {
+        let (earlier, later) = (common::side(graph, c.earlier), common::side(graph, c.later));
+        assert_eq!((c.kind, c.location.space()), (kind, space));
+        assert_eq!((earlier.op, later.op), (Some(op), Some(op)));
+        waves.push((earlier.thread, later.thread));
+    }
+
+    waves.sort_unstable();
+    waves.dedup();
+    waves
+}
+
+// Test that a wave's LDS store behind the barrier follows the other wave's store in front of
+// it, and that the two race without the barrier or with the first in flight at its signal.
+#[test]
+fn a_store_behind_the_barrier_follows_the_other_waves_store_in_front_of_it() {
+    let (own, others, done) = (
+        "ds_store_b128 v2, v[0:3]",
+        "ds_store_b128 v3, v[0:3]",
+        "s_wait_dscnt 0x0",
+    );
+    let (signal, wait) = ("s_barrier_signal -1", "s_barrier_wait -1");
+
+    // Each wave overwrites the words the other wave stored.
+    let lines = [own, done, signal, wait, others, done];
+    assert_eq!(first_output(run_exchange(&lines)), "in[0]");
+    // The wave runs on between its signal and its wait.
+    let between = "v_mov_b32_e32 v4, v0";
+    let apart = [own, done, signal, between, wait, others, done];
+    assert_eq!(first_output(run_exchange(&apart)), "in[0]");
+
+    // Without the barrier the stores race, and so does a store still in flight at the
+    // signal, also when it completes in front of the wait.
+    let stores = |lines: &[&str]| {
+        let run = run_exchange(lines);
+        races(&run, ConflictKind::WriteWrite, Space::Shared, "ds")
+    };
+    assert_eq!(stores(&[own, done, others, done]), [(0, 1)]);
+
+    let in_flight = [
+        vec![own, signal, wait, others, done],
+        vec![own, signal, done, wait, others, done],
+        vec![signal, own, done, wait, others, done],
+    ];
+    for lines in in_flight {
+        assert_eq!(stores(&lines), [(0, 1), (1, 0)]);
+    }
+}

@@ -2,8 +2,9 @@
 //! Nothing here feeds back into execution.
 
 use revolta_graph::{
-    AsyncOpId, Effect, Footprint, GenerationCounter, GroupWait, OrdinaryAccess, ProgramPoint,
-    Space, ThreadIdx,
+    ArrivalOrdering, AsyncOpId, ContributionKind, Effect, Footprint, GenerationCounter,
+    GenerationEvidence, GenerationId, GenerationKind, GroupWait, OrdinaryAccess, ProgramPoint,
+    Space, SyncObjectId, SyncObjectKind, ThreadIdx,
 };
 
 use crate::ir::{InstrId, LoweredInstr, Vgpr};
@@ -115,7 +116,77 @@ impl Interpreter<'_> {
     }
 }
 
+/// The workgroup's barrier, `-1` in RDNA 4's barrier instructions.
+const WORKGROUP_BARRIER: SyncObjectKind = SyncObjectKind::PhasedBarrier {
+    name: "workgroup-barrier",
+    phase_name: "workgroup-barrier-phase",
+};
+
+/// The workgroup barrier's graph identity: its object and its phases by index, the last forming.
+#[derive(Debug)]
+pub(super) struct BarrierRecord {
+    object: SyncObjectId,
+    phases: Vec<GenerationId>,
+}
+
 impl Interpreter<'_> {
+    /// The barrier's forming phase, creating the object on first use.
+    fn forming_barrier_phase(&mut self) -> GenerationId {
+        if self.barrier_record.is_none() {
+            let object = self
+                .graph
+                .sync_object(WORKGROUP_BARRIER, GenerationCounter::Reusable);
+            let phase0 = self.graph.open_generation(object, 0, GenerationKind::Phase);
+
+            self.barrier_record = Some(BarrierRecord {
+                object,
+                phases: vec![phase0],
+            });
+        }
+        let record = self.barrier_record.as_ref().expect("created above");
+        *record.phases.last().expect("a forming phase")
+    }
+
+    /// `wave` signals the barrier at `pc`, releasing what precedes the signal.
+    pub(super) fn record_barrier_signal(&mut self, wave: WaveId, pc: InstrId) {
+        let phase = self.forming_barrier_phase();
+        let arrival = ContributionKind::Arrival {
+            count: 1,
+            ordering: ArrivalOrdering::Release,
+        };
+        self.graph
+            .contribute(thread(wave), point(pc), phase, arrival);
+    }
+
+    /// The forming phase completes, the `exited` waves counted as arrived, and the next one
+    /// opens.
+    pub(super) fn record_barrier_phase_complete(&mut self, exited: &[WaveId]) {
+        let phase = self.forming_barrier_phase();
+        self.graph
+            .contribute_exited_threads(phase, exited.iter().map(|&wave| thread(wave)));
+        self.graph
+            .complete_generation(phase, GenerationEvidence::default());
+        let record = self
+            .barrier_record
+            .as_mut()
+            .expect("a forming phase exists");
+        let index = record.phases.len() as u32;
+        let next = self
+            .graph
+            .open_generation(record.object, index, GenerationKind::Phase);
+        record.phases.push(next);
+    }
+
+    /// `wave`'s `s_barrier_wait` returns, released by completed `phase`.
+    pub(super) fn record_barrier_wake(&mut self, wave: WaveId, pc: InstrId, phase: u64) {
+        let record = self
+            .barrier_record
+            .as_ref()
+            .expect("a waited phase was signaled");
+        let generation = record.phases[phase as usize];
+        self.graph.resume(thread(wave), point(pc), generation);
+    }
+
     /// `wave` ends at `pc`: nothing follows in its program order.
     pub(super) fn record_exit(&mut self, wave: WaveId, pc: InstrId) {
         self.graph.exit(thread(wave), point(pc));
