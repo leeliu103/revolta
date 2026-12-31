@@ -138,7 +138,7 @@ pub fn parse_kernel(source: &str, name: &str) -> Result<Kernel, String> {
             break;
         }
         // Debug-info directives emit no code.
-        if opcode.starts_with(".cfi_") {
+        if matches!(opcode, ".file" | ".loc") || opcode.starts_with(".cfi_") {
             continue;
         }
         let label = line
@@ -315,6 +315,21 @@ mod tests {
         assert_eq!(operand("v32.h"), Some(Operand::HighHalf(32)));
         assert_eq!(operand("s32.l"), None);
         assert_eq!(operand("v[2:3].l"), None);
+    }
+
+    #[test]
+    fn skips_the_debug_directives_of_a_kernel_body() {
+        let shift = "\tv_lshlrev_b32_e32 v0, 2, v0";
+        let lines = [
+            "\t.file\t1 \"/kernels/gemm_fp16/optimized\" \"gemm.py\"",
+            "\t.loc\t1 68 13 prologue_end            ; gemm.py:68:13",
+            shift,
+        ];
+        let source = COPY.replace(shift, &lines.join("\n"));
+        let kernel = parse_kernel(&source, "copy").unwrap();
+        let copy = parse_kernel(COPY, "copy").unwrap();
+
+        assert_eq!(kernel.instructions, copy.instructions);
     }
 
     #[test]
