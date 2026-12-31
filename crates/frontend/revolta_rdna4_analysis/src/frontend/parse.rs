@@ -1,0 +1,220 @@
+//! Parse Clang RDNA 4 kernels into opcodes, operands, and launch settings.
+
+use std::collections::BTreeMap;
+
+use super::ast::{Instruction, Kernel, Operand, RegFile};
+
+/// A statement's first word and the rest.
+fn word(line: &str) -> (&str, &str) {
+    line.split_once(char::is_whitespace)
+        .map_or((line, ""), |(head, tail)| (head, tail.trim()))
+}
+
+/// Parse an unsigned decimal or hexadecimal integer.
+fn integer(text: &str) -> Option<u64> {
+    match text.strip_prefix("0x") {
+        Some(hex) => u64::from_str_radix(hex, 16).ok(),
+        None => text.parse().ok(),
+    }
+}
+
+/// Parse a signed decimal or hexadecimal integer.
+fn signed_integer(text: &str) -> Option<i64> {
+    match text.strip_prefix('-') {
+        Some(magnitude) => i64::try_from(integer(magnitude)?).ok()?.checked_neg(),
+        None => i64::try_from(integer(text)?).ok(),
+    }
+}
+
+/// Parse a register, register range, or integer.
+fn operand(text: &str) -> Option<Operand> {
+    if let Some(value) = signed_integer(text) {
+        return Some(Operand::Imm(value));
+    }
+    let file = match text.chars().next()? {
+        's' => RegFile::Scalar,
+        'v' => RegFile::Vector,
+        _ => return None,
+    };
+    let rest = &text[1..];
+    let (first, last): (u32, u32) = match rest.strip_prefix('[').and_then(|r| r.strip_suffix(']')) {
+        Some(range) => {
+            let (first, last) = range.split_once(':')?;
+            (first.parse().ok()?, last.parse().ok()?)
+        }
+        None => {
+            let index = rest.parse().ok()?;
+            (index, index)
+        }
+    };
+    (first <= last).then_some(Operand::Reg { file, first, last })
+}
+
+pub fn parse_kernel(source: &str, name: &str) -> Result<Kernel, String> {
+    // Clang uses `;` for assembly comments.
+    let lines: Vec<&str> = source
+        .lines()
+        .map(|line| line.split_once(';').map_or(line, |(code, _)| code).trim())
+        .filter(|line| !line.is_empty())
+        .collect();
+
+    // Read the GPU target declared for this assembly file.
+    let target = lines
+        .iter()
+        .find_map(|line| match word(line) {
+            (".amdgcn_target", rest) => Some(rest),
+            _ => None,
+        })
+        .ok_or("missing .amdgcn_target")?;
+    let target = target
+        .strip_prefix('"')
+        .and_then(|value| value.strip_suffix('"'))
+        .filter(|value| !value.contains('"'))
+        .ok_or("expected one quoted string after .amdgcn_target")?
+        .to_string();
+
+    // The instruction body ends at a section switch or function-end label.
+    let entry = lines
+        .iter()
+        .position(|line| line.strip_suffix(':') == Some(name))
+        .ok_or_else(|| format!("kernel {name:?} not found"))?;
+    let mut instructions = Vec::new();
+    for line in &lines[entry + 1..] {
+        let (opcode, rest) = word(line);
+        if opcode == ".section" || opcode.starts_with(".Lfunc_end") {
+            break;
+        }
+        // Debug-info directives emit no code.
+        if opcode.starts_with(".cfi_") {
+            continue;
+        }
+        if opcode.starts_with('.') || line.ends_with(':') {
+            return Err(format!("unsupported statement {line:?}"));
+        }
+
+        if rest.contains(',') && rest.split(',').any(|piece| piece.trim().is_empty()) {
+            return Err(format!("empty operand in {line:?}"));
+        }
+        let operands = rest
+            .split(',')
+            .map(str::trim)
+            .filter(|piece| !piece.is_empty())
+            .map(|piece| {
+                operand(piece).ok_or_else(|| format!("unsupported operand {piece:?} in {line:?}"))
+            })
+            .collect::<Result<_, _>>()?;
+        instructions.push(Instruction {
+            opcode: opcode.into(),
+            operands,
+        });
+    }
+
+    // Read launch settings from the kernel's separate descriptor block.
+    let start = lines
+        .iter()
+        .position(|line| word(line) == (".amdhsa_kernel", name))
+        .ok_or_else(|| format!("missing .amdhsa_kernel {name}"))?;
+    let mut descriptor = BTreeMap::new();
+    for line in &lines[start + 1..] {
+        if *line == ".end_amdhsa_kernel" {
+            return Ok(Kernel {
+                name: name.into(),
+                target,
+                instructions,
+                descriptor,
+            });
+        }
+
+        let (head, value) = word(line);
+        // The instruction prefetch size is an assembler expression and only a performance hint.
+        if head == ".amdhsa_inst_pref_size" {
+            continue;
+        }
+        match (head.strip_prefix(".amdhsa_"), value.parse::<u64>()) {
+            (Some(setting), Ok(value)) => {
+                if descriptor.insert(setting.into(), value).is_some() {
+                    return Err(format!("duplicate descriptor setting {head:?}"));
+                }
+            }
+            _ => {
+                return Err(format!(
+                    "expected a numeric .amdhsa_ setting, found {line:?}"
+                ));
+            }
+        }
+    }
+    Err("missing .end_amdhsa_kernel".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use Operand::{Imm, Reg};
+
+    const COPY: &str = include_str!("../../../../revolta_pipeline/tests/rdna4/success/copy.s");
+
+    fn sgpr(first: u32, last: u32) -> Operand {
+        Reg {
+            file: RegFile::Scalar,
+            first,
+            last,
+        }
+    }
+
+    fn vgpr(index: u32) -> Operand {
+        Reg {
+            file: RegFile::Vector,
+            first: index,
+            last: index,
+        }
+    }
+
+    fn instr(opcode: &str, operands: &[Operand]) -> Instruction {
+        Instruction {
+            opcode: opcode.into(),
+            operands: operands.to_vec(),
+        }
+    }
+
+    #[test]
+    fn parses_the_compiled_copy_kernel() {
+        let kernel = parse_kernel(COPY, "copy").unwrap();
+        assert_eq!(kernel.target, "amdgcn-amd-amdhsa--gfx1201");
+
+        assert_eq!(
+            kernel.instructions,
+            [
+                instr("s_load_b128", &[sgpr(0, 3), sgpr(0, 1), Imm(0)]),
+                instr("v_lshlrev_b32_e32", &[vgpr(0), Imm(2), vgpr(0)]),
+                instr("s_wait_kmcnt", &[Imm(0)]),
+                instr("global_load_b32", &[vgpr(1), vgpr(0), sgpr(0, 1)]),
+                instr("s_wait_loadcnt", &[Imm(0)]),
+                instr("global_store_b32", &[vgpr(0), vgpr(1), sgpr(2, 3)]),
+                instr("s_endpgm", &[]),
+            ]
+        );
+
+        assert_eq!(kernel.descriptor["kernarg_size"], 16);
+        assert_eq!(kernel.descriptor["wavefront_size32"], 1);
+        assert_eq!(kernel.descriptor["next_free_vgpr"], 2);
+    }
+
+    #[test]
+    fn rejects_what_it_cannot_represent() {
+        let with_body =
+            |body: &str| COPY.replace("\ts_endpgm\n", &format!("\t{body}\n\ts_endpgm\n"));
+
+        assert_eq!(
+            parse_kernel(&with_body("s_mov_b32 s2, ttmp9"), "copy").unwrap_err(),
+            "unsupported operand \"ttmp9\" in \"s_mov_b32 s2, ttmp9\""
+        );
+        assert_eq!(
+            parse_kernel(&with_body(".long 0xbf9f0000"), "copy").unwrap_err(),
+            "unsupported statement \".long 0xbf9f0000\""
+        );
+        assert_eq!(
+            parse_kernel(COPY, "missing").unwrap_err(),
+            "kernel \"missing\" not found"
+        );
+    }
+}
