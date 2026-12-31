@@ -118,6 +118,7 @@ pub fn parse_kernel(source: &str, name: &str) -> Result<Kernel, String> {
         .position(|line| line.strip_suffix(':') == Some(name))
         .ok_or_else(|| format!("kernel {name:?} not found"))?;
     let mut instructions = Vec::new();
+    let mut labels = BTreeMap::new();
     for line in &lines[entry + 1..] {
         let (opcode, _) = word(line);
         if opcode == ".section" || opcode.starts_with(".Lfunc_end") {
@@ -125,6 +126,18 @@ pub fn parse_kernel(source: &str, name: &str) -> Result<Kernel, String> {
         }
         // Debug-info directives emit no code.
         if opcode.starts_with(".cfi_") {
+            continue;
+        }
+        let label = line
+            .strip_suffix(':')
+            .filter(|label| label.starts_with(".L"));
+        if let Some(label) = label {
+            if labels
+                .insert(label.to_owned(), instructions.len())
+                .is_some()
+            {
+                return Err(format!("duplicate label {label:?}"));
+            }
             continue;
         }
         if opcode.starts_with('.') || line.ends_with(':') {
@@ -154,6 +167,7 @@ pub fn parse_kernel(source: &str, name: &str) -> Result<Kernel, String> {
                 name: name.into(),
                 target,
                 instructions,
+                labels,
                 descriptor,
             });
         }
@@ -276,6 +290,22 @@ mod tests {
     }
 
     #[test]
+    fn a_label_names_the_instruction_it_precedes() {
+        let shift = "\tv_lshlrev_b32_e32 v0, 2, v0";
+        let source = COPY.replace(shift, &format!(".LBB0_1: ; a loop header\n{shift}"));
+        let kernel = parse_kernel(&source, "copy").unwrap();
+
+        assert_eq!(kernel.labels, BTreeMap::from([(".LBB0_1".into(), 1)]));
+        assert_eq!(kernel.instructions.len(), 7);
+
+        let twice = source.replace(shift, &format!(".LBB0_1:\n{shift}"));
+        assert_eq!(
+            parse_kernel(&twice, "copy").unwrap_err(),
+            "duplicate label \".LBB0_1\""
+        );
+    }
+
+    #[test]
     fn rejects_what_it_cannot_represent() {
         let with_body =
             |body: &str| COPY.replace("\ts_endpgm\n", &format!("\t{body}\n\ts_endpgm\n"));
@@ -287,6 +317,11 @@ mod tests {
         assert_eq!(
             parse_kernel(&with_body(".long 0xbf9f0000"), "copy").unwrap_err(),
             "unsupported statement \".long 0xbf9f0000\""
+        );
+        // Only Clang's local `.L` labels can mark a branch target.
+        assert_eq!(
+            parse_kernel(&with_body("loop:"), "copy").unwrap_err(),
+            "unsupported statement \"loop:\""
         );
         assert_eq!(
             parse_kernel(COPY, "missing").unwrap_err(),
