@@ -92,6 +92,13 @@ const UNKNOWN_OPCODE: &str = "unsupported instruction";
 fn lower_instruction(instruction: &Instruction) -> Result<LoweredInstr, &'static str> {
     use LoweredInstr::*;
     match (instruction.opcode.as_str(), instruction.operands.as_slice()) {
+        ("s_load_b64", [dst, base, offset]) => lower_scalar_load(
+            sgprs(dst)
+                .map(ScalarLoadDst::B64)
+                .ok_or("expected an aligned SGPR destination pair")?,
+            base,
+            offset,
+        ),
         ("s_load_b128", [dst, base, offset]) => lower_scalar_load(
             sgprs(dst)
                 .map(ScalarLoadDst::B128)
@@ -99,6 +106,10 @@ fn lower_instruction(instruction: &Instruction) -> Result<LoweredInstr, &'static
             base,
             offset,
         ),
+        ("s_mov_b32", [dst, src]) => Ok(MovScalar32 {
+            dst: sgpr(dst).ok_or("expected one destination SGPR")?,
+            src: scalar_source(src).ok_or("expected an SGPR or a 32-bit constant source")?,
+        }),
         ("s_add_co_i32", operands) => lower_scalar_op32(ir::ScalarOp32::AddI32, operands),
         ("s_sub_co_i32", operands) => lower_scalar_op32(ir::ScalarOp32::SubI32, operands),
         ("s_mul_i32", operands) => lower_scalar_op32(ir::ScalarOp32::MulI32, operands),
@@ -160,9 +171,9 @@ fn lower_instruction(instruction: &Instruction) -> Result<LoweredInstr, &'static
         ("s_delay_alu" | "s_wait_alu", []) => Ok(Nop),
         ("s_endpgm", []) => Ok(EndPgm),
         (
-            "s_load_b128" | "s_abs_i32" | "s_cvt_f32_u32" | "s_cvt_u32_f32" | "v_s_rcp_f32"
-            | "s_mul_f32" | "global_load_b32" | "global_store_b32" | "s_wait_loadcnt"
-            | "s_wait_kmcnt" | "s_endpgm",
+            "s_load_b64" | "s_load_b128" | "s_mov_b32" | "s_abs_i32" | "s_cvt_f32_u32"
+            | "s_cvt_u32_f32" | "v_s_rcp_f32" | "s_mul_f32" | "global_load_b32"
+            | "global_store_b32" | "s_wait_loadcnt" | "s_wait_kmcnt" | "s_endpgm",
             _,
         ) => Err("unsupported operand count"),
         _ => Err(UNKNOWN_OPCODE),
@@ -628,6 +639,24 @@ mod tests {
         let one_source = instruction_error(&with("s_mul_f32 s3, s3"));
         let count = "unsupported operand count";
         assert_eq!(one_source, (1, "s_mul_f32".into(), count));
+    }
+
+    #[test]
+    fn lowers_a_scalar_move() {
+        let with = |line: &str| COPY.replace("v_lshlrev_b32_e32 v0, 2, v0", line);
+        let moved = |line: &str| lower(&with(line)).unwrap().instructions.as_slice()[1].clone();
+        let to = |dst, src| MovScalar32 {
+            dst: Sgpr(dst),
+            src,
+        };
+
+        assert_eq!(moved("s_mov_b32 s0, s6"), to(0, ScalarSrc::Sgpr(Sgpr(6))));
+        let literal = to(3, ScalarSrc::Const(0x3102_7000));
+        assert_eq!(moved("s_mov_b32 s3, 0x31027000"), literal);
+
+        let to_vgpr = instruction_error(&with("s_mov_b32 v6, s2"));
+        let destination = "expected one destination SGPR";
+        assert_eq!(to_vgpr, (1, "s_mov_b32".into(), destination));
     }
 
     #[test]

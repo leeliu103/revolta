@@ -99,9 +99,10 @@ pub enum ScalarCmpOp {
     GeU32,
 }
 
-/// The SGPRs a scalar load writes, one per 32 bits: an aligned tuple of four.
+/// The SGPRs a scalar load writes, one per 32 bits: an aligned tuple of two or four.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScalarLoadDst {
+    B64([Sgpr; 2]),
     B128([Sgpr; 4]),
 }
 
@@ -172,6 +173,10 @@ pub enum LoweredInstr {
         base: [Sgpr; 2],
         offset: u32,
     },
+    MovScalar32 {
+        dst: Sgpr,
+        src: ScalarSrc,
+    },
     ScalarOp32 {
         op: ScalarOp32,
         dst: Sgpr,
@@ -237,6 +242,7 @@ impl LoweredInstr {
     pub fn name(&self) -> &'static str {
         match self {
             Self::ScalarLoad { .. } => "s_load",
+            Self::MovScalar32 { .. } => "s_mov_b32",
             Self::ScalarOp32 { .. } => "scalar op",
             Self::ScalarUnary32 { .. } => "scalar op (1 source)",
             Self::ScalarUnaryF32 { .. } => "scalar float op (1 source)",

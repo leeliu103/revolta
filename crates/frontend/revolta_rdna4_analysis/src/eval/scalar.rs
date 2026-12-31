@@ -1,6 +1,6 @@
-//! Scalar instructions (memory, ALU operations, comparisons, no-ops and waits) for a wave, as
-//! another `impl Interpreter`. The integer ALU operates on concrete words, the float operations
-//! on reals.
+//! Scalar instructions (memory, moves, ALU operations, comparisons, no-ops and waits) for a
+//! wave, as another `impl Interpreter`. The integer ALU operates on concrete words, the float
+//! operations on reals.
 
 use revolta_expr::symbolic_full::{ExprId, Real, Type, Width};
 
@@ -51,8 +51,17 @@ impl Interpreter<'_> {
     ) -> Result<(), EvalError> {
         match instruction {
             LoweredInstr::ScalarLoad { dst, base, offset } => match *dst {
+                ScalarLoadDst::B64(regs) => self.scalar_load(wave, regs, *base, *offset),
                 ScalarLoadDst::B128(regs) => self.scalar_load(wave, regs, *base, *offset),
             },
+            LoweredInstr::MovScalar32 { dst, src } => {
+                let registers = &mut self.waves[wave].registers;
+                let value = match *src {
+                    ScalarSrc::Sgpr(reg) => registers.read_sgpr(reg)?,
+                    ScalarSrc::Const(bits) => self.arena.int(i64::from(bits)),
+                };
+                registers.write_sgpr(*dst, value)
+            }
             LoweredInstr::ScalarOp32 {
                 op,
                 dst,
@@ -516,6 +525,35 @@ mod tests {
     }
 
     #[test]
+    fn a_scalar_move_copies_a_register_or_a_constant() {
+        let lines = [
+            "s_cmp_ge_u32 2, 1",
+            "s_mov_b32 s2, 0x31027000",
+            "s_mov_b32 s3, s2",
+            "s_mov_b32 s4, s9",
+        ];
+        let kernel = lower(&COPY.replace("v_lshlrev_b32_e32 v0, 2, v0", &lines.join("\n\t")));
+        let kernarg = kernarg();
+        let mut interp = interpreter(&kernel, &LAUNCH, &kernarg);
+        let instructions = kernel.instructions.as_slice();
+
+        for instruction in &instructions[1..=3] {
+            interp.execute_scalar(WAVE, instruction).unwrap();
+        }
+        let registers = &interp.waves[WAVE].registers;
+        let copied = registers.read_sgpr_word(&interp.arena, Sgpr(3));
+        // A move leaves the SCC the comparison set.
+        assert_eq!((copied, registers.read_scc()), (Ok(0x3102_7000), Ok(true)));
+
+        // s9 was never written.
+        let unwritten = EvalError::UninitializedSgpr(Sgpr(9));
+        assert_eq!(
+            interp.execute_scalar(WAVE, &instructions[4]),
+            Err(unwritten)
+        );
+    }
+
+    #[test]
     fn a_scalar_load_is_pending_until_its_wait() {
         let kernel = lower(COPY);
         let kernarg = kernarg();
@@ -538,6 +576,33 @@ mod tests {
                 .as_int_const(registers.read_sgpr(Sgpr(reg)).unwrap())
         });
         assert_eq!(words, [Some(0x2000), Some(0), Some(0x3000), Some(0)]);
+    }
+
+    #[test]
+    fn a_scalar_load_of_a_pair_reads_two_words() {
+        let pair = COPY.replace(
+            "s_load_b128 s[0:3], s[0:1], 0x0",
+            "s_load_b64 s[2:3], s[0:1], 0x8",
+        );
+        let kernel = lower(&pair);
+        let kernarg = kernarg();
+        let mut interp = interpreter(&kernel, &LAUNCH, &kernarg);
+        let instructions = kernel.instructions.as_slice();
+
+        interp.execute_scalar(WAVE, &instructions[0]).unwrap();
+        interp.execute_scalar(WAVE, &instructions[2]).unwrap();
+        let registers = &interp.waves[WAVE].registers;
+        let word = |reg| {
+            interp
+                .arena
+                .as_int_const(registers.read_sgpr(Sgpr(reg)).unwrap())
+        };
+
+        // The argument pointer stays in s0, s1; s2, s3 hold the second argument.
+        assert_eq!(
+            [0, 1, 2, 3].map(word),
+            [Some(0x1000), Some(0), Some(0x3000), Some(0)]
+        );
     }
 
     #[test]

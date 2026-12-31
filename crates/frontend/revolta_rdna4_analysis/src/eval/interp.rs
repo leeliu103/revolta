@@ -102,7 +102,8 @@ impl<'a> Interpreter<'a> {
                 self.waves[wave].status = Status::Exited;
                 return Ok(());
             }
-            LoweredInstr::ScalarOp32 { .. }
+            LoweredInstr::MovScalar32 { .. }
+            | LoweredInstr::ScalarOp32 { .. }
             | LoweredInstr::ScalarUnary32 { .. }
             | LoweredInstr::ScalarUnaryF32 { .. }
             | LoweredInstr::ScalarMulF32 { .. }
@@ -139,7 +140,8 @@ impl<'a> Interpreter<'a> {
                 }
                 Ok(())
             }
-            LoweredInstr::ScalarOp32 { .. }
+            LoweredInstr::MovScalar32 { .. }
+            | LoweredInstr::ScalarOp32 { .. }
             | LoweredInstr::ScalarUnary32 { .. }
             | LoweredInstr::ScalarUnaryF32 { .. }
             | LoweredInstr::ScalarMulF32 { .. }
