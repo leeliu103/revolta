@@ -15,6 +15,6 @@ pub use ir::{
     BinOp, BufferAddress, BufferImmOffset, BufferLoadDst, GlobalAddress, GlobalLoadDst,
     GlobalStoreSrc, InstrId, LoweredInstr, LoweredKernel, ScalarCmpOp, ScalarLoadDst, ScalarOp32,
     ScalarShift64, ScalarSrc, ScalarSrc64, ScalarUnaryOp32, ScalarUnaryOpF32, Sgpr, TernaryOp,
-    Vgpr, Vop3Src,
+    UnaryOp, Vgpr, Vop3Src,
 };
 pub use lower::{LowerError, declares_gfx1201, lower_kernel};

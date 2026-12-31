@@ -211,6 +211,12 @@ pub enum BinOp {
     LShrRev32,
 }
 
+/// A VOP1 operation of one source, which reads it as a word.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnaryOp {
+    Mov32,
+}
+
 /// A VOP3 operation of three sources, which reads its operands as words. Shift counts and the
 /// field offset and width use their low five bits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -283,6 +289,12 @@ pub enum LoweredInstr {
         src0: Vop3Src,
         src1: Vop3Src,
     },
+    /// `dst = op src` in each lane.
+    UnaryOp {
+        op: UnaryOp,
+        dst: Vgpr,
+        src: Vop3Src,
+    },
     /// `dst = op(src0, src1, src2)` in each lane.
     TernaryOp {
         op: TernaryOp,
@@ -326,6 +338,7 @@ impl LoweredInstr {
             Self::ShiftScalar64 { .. } => "scalar shift (64-bit)",
             Self::ScalarCmp { .. } => "s_cmp",
             Self::BinOp { .. } => "vector op",
+            Self::UnaryOp { .. } => "vector op (1 source)",
             Self::TernaryOp { .. } => "vector op (3 sources)",
             Self::GlobalLoad { .. } => "global_load",
             Self::BufferLoad { .. } => "buffer_load",

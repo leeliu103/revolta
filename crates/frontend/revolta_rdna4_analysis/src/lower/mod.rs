@@ -156,6 +156,7 @@ fn lower_instruction(instruction: &Instruction) -> Result<LoweredInstr, &'static
         ("v_xor_b32_e32", operands) => lower_bin_op(ir::BinOp::Xor32, operands),
         ("v_lshlrev_b32_e32", operands) => lower_bin_op(ir::BinOp::LShlRev32, operands),
         ("v_lshrrev_b32_e32", operands) => lower_bin_op(ir::BinOp::LShrRev32, operands),
+        ("v_mov_b32_e32", operands) => lower_unary_op(ir::UnaryOp::Mov32, operands),
         ("v_lshl_or_b32", operands) => lower_ternary_op(ir::TernaryOp::LShlOr32, operands),
         ("v_and_or_b32", operands) => lower_ternary_op(ir::TernaryOp::AndOr32, operands),
         ("v_bfe_i32", operands) => lower_ternary_op(ir::TernaryOp::BfeI32, operands),
@@ -364,6 +365,17 @@ fn lower_bin_op(op: ir::BinOp, operands: &[Operand]) -> Result<LoweredInstr, &'s
         dst: vgpr(dst).ok_or("expected one destination VGPR")?,
         src0: vop3_src(src0).ok_or("expected a VGPR, an SGPR or a constant first source")?,
         src1: vop3_src(src1).ok_or("expected a VGPR, an SGPR or a constant second source")?,
+    })
+}
+
+fn lower_unary_op(op: ir::UnaryOp, operands: &[Operand]) -> Result<LoweredInstr, &'static str> {
+    let [dst, src] = operands else {
+        return Err("unsupported operand count");
+    };
+    Ok(LoweredInstr::UnaryOp {
+        op,
+        dst: vgpr(dst).ok_or("expected one destination VGPR")?,
+        src: vop3_src(src).ok_or("expected a VGPR, an SGPR or a 32-bit constant source")?,
     })
 }
 
@@ -640,6 +652,25 @@ mod tests {
         assert_eq!(op("v_or_b32_e32 v162, 16, v161"), ir::BinOp::Or32);
         assert_eq!(op("v_xor_b32_e32 v0, v0, v5"), ir::BinOp::Xor32);
         assert_eq!(op("v_lshrrev_b32_e32 v161, 1, v4"), ir::BinOp::LShrRev32);
+    }
+
+    #[test]
+    fn lowers_a_vector_move() {
+        let with = |line: &str| COPY.replace("v_lshlrev_b32_e32 v0, 2, v0", line);
+        let lowered = |line: &str| lower(&with(line)).unwrap().instructions.as_slice()[1].clone();
+        let to = |dst, src| UnaryOp {
+            op: ir::UnaryOp::Mov32,
+            dst: Vgpr(dst),
+            src,
+        };
+
+        assert_eq!(lowered("v_mov_b32_e32 v8, 0"), to(8, Vop3Src::Inline(0)));
+        let copy = to(15, Vop3Src::Vgpr(Vgpr(8)));
+        assert_eq!(lowered("v_mov_b32_e32 v15, v8"), copy);
+
+        let two_sources = instruction_error(&with("v_mov_b32_e32 v15, v8, v9"));
+        let count = "unsupported operand count";
+        assert_eq!(two_sources, (1, "v_mov_b32_e32".into(), count));
     }
 
     #[test]
