@@ -9,6 +9,6 @@ mod wave;
 
 pub use crate::error::EvalError;
 pub use global::{ArrayDef, ArrayKind, GlobalMemory};
-pub use interp::Interpreter;
+pub use interp::{Interpreter, Terminal};
 pub use launch::{WorkgroupLaunch, initialize_waves};
 pub use wave::{WaveId, WaveRegisters, WaveState};

@@ -19,6 +19,7 @@ pub enum EvalError {
     GlobalWrite { address: u64 },
     InvalidFloatOutput { address: u64 },
     UnsupportedInstruction,
+    MissingEndPgm,
     Launch { message: String },
 }
 
@@ -84,6 +85,12 @@ impl fmt::Display for EvalError {
                 )
             }
             Self::UnsupportedInstruction => write!(f, "unsupported instruction"),
+            Self::MissingEndPgm => {
+                write!(
+                    f,
+                    "execution ran past the last instruction without s_endpgm"
+                )
+            }
             Self::Launch { message } => write!(f, "invalid launch: {message}"),
         }
     }
