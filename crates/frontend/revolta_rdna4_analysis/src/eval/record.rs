@@ -10,11 +10,9 @@ use revolta_graph::{
 use crate::ir::{InstrId, LoweredInstr, Vgpr};
 
 use super::EvalError;
+use super::declarations::DS;
 use super::interp::Interpreter;
 use super::wave::{LANES, WaveId};
-
-/// The kind of a DS instruction's asynchronous operation.
-const DS: &str = "ds";
 
 fn thread(wave: WaveId) -> ThreadIdx {
     ThreadIdx(wave.0)

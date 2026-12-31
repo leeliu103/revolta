@@ -10,6 +10,7 @@ use crate::ir::{BranchCondition, InstrId, LoweredInstr, LoweredKernel};
 use super::EvalError;
 use super::arithm::{evaluate_bin_op, evaluate_dual_half, evaluate_ternary_op, evaluate_unary_op};
 use super::barrier::Barrier;
+use super::declarations::declare_orders;
 use super::global::{ArrayDef, GlobalMemory};
 use super::launch::{WorkgroupLaunch, initialize_waves};
 use super::lds::Lds;
@@ -74,7 +75,8 @@ impl<'a> Interpreter<'a> {
                           total at most 64 KiB"
                     .into(),
             })?;
-        let graph = GraphBuilder::new(provenance, waves.len() as u32);
+        let mut graph = GraphBuilder::new(provenance, waves.len() as u32);
+        declare_orders(&mut graph);
 
         Ok(Self {
             arena,

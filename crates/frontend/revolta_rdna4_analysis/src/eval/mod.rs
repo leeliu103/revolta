@@ -3,6 +3,7 @@
 mod arithm;
 mod barrier;
 mod buffer;
+mod declarations;
 mod ds;
 mod global;
 mod interp;

@@ -121,3 +121,18 @@ fn waves_exchange_lds_words_across_the_barrier() {
         assert_eq!(waves, [(0, 1), (1, 0)]);
     }
 }
+
+// Test that a wave loads what it stored with no wait between: the LDS performs a wave's two
+// instructions in issue order.
+#[test]
+fn a_wave_loads_what_it_stored_without_a_wait_between() {
+    let (store, load, done) = (
+        "ds_store_b128 v2, v[0:3]",
+        "ds_load_b128 v[4:7], v2",
+        "s_wait_dscnt 0x0",
+    );
+    let read = "v_mov_b32_e32 v1, v5";
+
+    let run = run_exchange(&[store, load, done, read]);
+    assert_eq!(first_output(run), "in[0]");
+}
