@@ -75,6 +75,10 @@ ptx:
 amd:
     cargo test --release -p revolta_pipeline --test amd_tests
 
+# Run the RDNA 4 pipeline suite
+rdna4:
+    cargo test --release -p revolta_pipeline --test rdna4_tests
+
 # Run the Trainium pipeline suite
 trainium:
     ./scripts/python-env.sh

@@ -31,5 +31,9 @@ name = "amd_tests"
 path = "tests/amd/main.rs"
 
 [[test]]
+name = "rdna4_tests"
+path = "tests/rdna4/main.rs"
+
+[[test]]
 name = "trainium_tests"
 path = "tests/trainium/main.rs"
