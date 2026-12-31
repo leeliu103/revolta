@@ -6,7 +6,7 @@ use id_collections::id_type;
 use revolta_expr::arithmetic::encoding::{self, FloatFormat};
 use revolta_expr::symbolic_full::{ExprArena, ExprId};
 
-use crate::ir::{InstrId, Sgpr, Vgpr};
+use crate::ir::{InstrId, Sgpr, Vgpr, Vop3Src};
 
 use super::EvalError;
 
@@ -154,6 +154,20 @@ impl WaveRegisters {
         }
     }
 
+    /// `lane`'s value of a VOP3 source, as its 32 bits.
+    pub fn read_src(
+        &self,
+        arena: &mut ExprArena,
+        lane: usize,
+        src: Vop3Src,
+    ) -> Result<ExprId, EvalError> {
+        match src {
+            Vop3Src::Vgpr(reg) => self.read_vgpr(lane, reg),
+            Vop3Src::Sgpr(reg) => self.read_sgpr(reg),
+            Vop3Src::Inline(bits) => Ok(arena.int(i64::from(bits))),
+        }
+    }
+
     /// Write a vector register in one lane unless a load is still writing to the register.
     pub fn write_vgpr(&mut self, lane: usize, reg: Vgpr, value: ExprId) -> Result<(), EvalError> {
         self.check_vector_destination(lane, reg)?;
@@ -168,6 +182,13 @@ impl WaveRegisters {
             RegValue::Ready(_) | RegValue::Uninitialized => Ok(()),
         }
     }
+}
+
+/// A concrete value as the 32-bit word it is; `None` for a symbolic or wider value.
+pub(super) fn concrete_word(arena: &ExprArena, value: ExprId) -> Option<u32> {
+    arena
+        .as_int_const(value)
+        .and_then(|value| u32::try_from(value).ok())
 }
 
 /// `value` as an f32 operand: a concrete word is the float its bits encode, and a symbolic value
