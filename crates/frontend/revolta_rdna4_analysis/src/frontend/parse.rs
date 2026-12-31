@@ -26,10 +26,19 @@ fn signed_integer(text: &str) -> Option<i64> {
     }
 }
 
-/// Parse a register, register range, or integer.
+/// Parse a register, register range, integer, memory offset, or modifier.
 fn operand(text: &str) -> Option<Operand> {
     if let Some(value) = signed_integer(text) {
         return Some(Operand::Imm(value));
+    }
+    if let Some(offset) = text.strip_prefix("offset:") {
+        return signed_integer(offset).map(Operand::Offset);
+    }
+    if text == "null" {
+        return Some(Operand::Null);
+    }
+    if text == "offen" {
+        return Some(Operand::Offen);
     }
     if let Some(index) = text.strip_prefix("ttmp") {
         let index = index.parse().ok().filter(|index| *index < 16)?;
@@ -103,9 +112,9 @@ pub fn parse_kernel(source: &str, name: &str) -> Result<Kernel, String> {
         if rest.contains(',') && rest.split(',').any(|piece| piece.trim().is_empty()) {
             return Err(format!("empty operand in {line:?}"));
         }
+        // A memory instruction's modifiers follow its operands after spaces.
         let operands = rest
-            .split(',')
-            .map(str::trim)
+            .split([',', ' ', '\t'])
             .filter(|piece| !piece.is_empty())
             .map(|piece| {
                 operand(piece).ok_or_else(|| format!("unsupported operand {piece:?} in {line:?}"))
@@ -205,6 +214,22 @@ mod tests {
         assert_eq!(kernel.descriptor["kernarg_size"], 16);
         assert_eq!(kernel.descriptor["wavefront_size32"], 1);
         assert_eq!(kernel.descriptor["next_free_vgpr"], 2);
+    }
+
+    #[test]
+    fn splits_operands_at_commas_and_spaces() {
+        let load = "global_load_b32 v1, v0, s[0:1]";
+        let line = "buffer_load_b128 v[132:135], v160, s[0:3], null offen offset:32768";
+        let kernel = parse_kernel(&COPY.replace(load, line), "copy").unwrap();
+
+        let destination = Reg {
+            file: RegFile::Vector,
+            first: 132,
+            last: 135,
+        };
+        let modifiers = [Operand::Null, Operand::Offen, Operand::Offset(32768)];
+        let operands = [&[destination, vgpr(160), sgpr(0, 3)], &modifiers[..]].concat();
+        assert_eq!(kernel.instructions[3], instr("buffer_load_b128", &operands));
     }
 
     #[test]

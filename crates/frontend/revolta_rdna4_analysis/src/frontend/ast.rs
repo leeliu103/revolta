@@ -36,6 +36,12 @@ pub enum Operand {
     },
     /// A trap temporary register, `ttmp0` to `ttmp15`.
     Ttmp(u8),
+    /// The `null` register: it reads as zero, and what an instruction writes to it is discarded.
+    Null,
     /// An integer literal.
     Imm(i64),
+    /// A memory instruction's `offset:n` byte offset.
+    Offset(i64),
+    /// A buffer instruction's `offen` flag: its address VGPR is a byte offset.
+    Offen,
 }
