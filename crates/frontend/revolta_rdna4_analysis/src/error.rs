@@ -41,6 +41,7 @@ pub enum EvalError {
     KernargRead { address: u64 },
     GlobalRead { address: u64 },
     GlobalWrite { address: u64 },
+    GlobalRace { address: u64, lanes: [usize; 2] },
     InvalidFloatOutput { address: u64 },
     InvalidF16Output { address: u64 },
     BarrierMisuse(BarrierMisuse),
@@ -153,6 +154,12 @@ impl fmt::Display for EvalError {
                     "4-byte write at {address:#x} is not an element of an output array"
                 )
             }
+            Self::GlobalRace { address, lanes } => write!(
+                f,
+                "global memory race at {address:#x}: lanes {} and {} both write it in one \
+                 instruction, in no specified order",
+                lanes[0], lanes[1]
+            ),
             Self::InvalidFloatOutput { address } => {
                 write!(
                     f,

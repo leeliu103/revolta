@@ -852,4 +852,30 @@ mod tests {
         let unaligned = EvalError::GlobalRead { address: 0x2021 };
         assert_eq!(outcome(64, &[0, 2, 3]), Err(unaligned));
     }
+
+    #[test]
+    fn rejects_lanes_racing_for_a_byte_of_a_store() {
+        let shift = "v_lshlrev_b32_e32 v0, 2, v0";
+        let race = |pc, address| Terminal::Aborted {
+            wave: WaveId(0),
+            pc: InstrId(pc),
+            error: EvalError::GlobalRace {
+                address,
+                lanes: [0, 1],
+            },
+        };
+
+        // Every lane stores the word at offset 0.
+        let same = COPY.replace(shift, "v_mov_b32_e32 v0, 0");
+        assert_eq!(run_kernel(&same, 64).0, race(5, 0x3000));
+
+        // Two bytes apart in an f16 array, lane 1's word starts on the high half of lane 0's.
+        let halves = COPY.replace(shift, "v_lshlrev_b32_e32 v0, 1, v0");
+        assert_eq!(run_on(&halves, &f16_arrays(128)).0, race(5, 0x3002));
+
+        // In descending order lane 1's word ends on the low half of lane 0's, at 2 * 63.
+        let descending = "v_xor_b32_e32 v0, 63, v0\n\tv_lshlrev_b32_e32 v0, 1, v0";
+        let halves = COPY.replace(shift, descending);
+        assert_eq!(run_on(&halves, &f16_arrays(128)).0, race(6, 0x307e));
+    }
 }
