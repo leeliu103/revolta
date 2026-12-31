@@ -46,8 +46,8 @@ pub struct AnalysisResult {
     pub terminal: Terminal,
     /// Written output values; absent if execution aborted.
     pub symbolic_outputs: Option<FullOutputs>,
-    /// The execution's event graph, one thread per wave: its exits. Global memory accesses are
-    /// not recorded.
+    /// The execution's event graph, one thread per wave: its LDS stores as DS operations and its
+    /// exits. Global memory accesses are not recorded.
     pub graph: EventGraph,
 }
 

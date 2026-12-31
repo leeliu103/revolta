@@ -41,7 +41,7 @@ impl fmt::Display for LdsRace {
 
 /// The workgroup's `size` bytes of LDS as words keyed by byte address. Transfers preserve
 /// concrete words and symbolic expressions; only the consuming arithmetic interprets them.
-/// Writes take effect at issue.
+/// Writes take effect at issue, while the event graph checks their ordering.
 #[derive(Debug)]
 pub(super) struct Lds {
     size: u32,

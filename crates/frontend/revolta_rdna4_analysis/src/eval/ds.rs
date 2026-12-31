@@ -2,19 +2,22 @@
 
 use std::collections::BTreeMap;
 
-use crate::ir::{DsStoreData, LoweredInstr, Vgpr};
+use crate::ir::{DsStoreData, InstrId, LoweredInstr, Vgpr};
 
 use super::lds::{LdsLaneAccess, LdsRace};
 use super::wave::{LANES, WaveId};
 use super::{EvalError, Interpreter};
 
 impl Interpreter<'_> {
-    /// Issue the DS instruction for the lanes of `wave`.
+    /// Issue the DS instruction at `pc` for the lanes of `wave`. Its words enter the event graph
+    /// before any lane runs, so an access the run rejects still appears in the graph.
     pub(super) fn execute_ds(
         &mut self,
         wave: WaveId,
+        pc: InstrId,
         instruction: &LoweredInstr,
     ) -> Result<(), EvalError> {
+        self.record_ds_issue(wave, pc, instruction)?;
         match *instruction {
             LoweredInstr::DsStore { addr, offset, data } => self.ds_store(wave, addr, offset, data),
             _ => unreachable!("only DS instructions are issued to the LDS"),
@@ -78,7 +81,7 @@ mod tests {
     use super::*;
     use crate::eval::WorkgroupLaunch;
     use crate::frontend::parse::parse_kernel;
-    use crate::ir::{InstrId, LoweredKernel};
+    use crate::ir::LoweredKernel;
     use crate::lower::lower_kernel;
 
     const COPY: &str = include_str!("../../../../revolta_pipeline/tests/rdna4/success/copy.s");
@@ -127,6 +130,17 @@ mod tests {
         "v_mov_b32_e32 v6, 6",
         "v_mov_b32_e32 v7, 7",
     ];
+
+    #[test]
+    fn records_a_128_bit_store() {
+        let interp = run(&[&SLOTS[..], &["ds_store_b128 v1, v[4:7]"]].concat()).unwrap();
+        let dump = interp.finish(revolta_graph::Terminal::Completed).0.dump();
+
+        // Four writes per lane, from work-item 32's words at 0 on; no wait completes them.
+        let issue = "op a0 ds issuer=t1 pc8 issue=e0 complete=- tracking=[] effects=128";
+        assert!(dump.contains(issue));
+        assert!(dump.contains("e1 a0 pc8 write ordinary shared by t1 [0x0,+4)"));
+    }
 
     #[test]
     fn the_lds_is_the_fixed_segment_and_the_dynamic_bytes_of_the_launch() {

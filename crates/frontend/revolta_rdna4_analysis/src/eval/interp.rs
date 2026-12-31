@@ -128,7 +128,7 @@ impl<'a> Interpreter<'a> {
             | LoweredInstr::WaitCnt { .. }
             | LoweredInstr::Nop => self.execute_scalar(wave, instruction)?,
             LoweredInstr::DsStore { .. } => {
-                self.execute_ds(wave, instruction)?;
+                self.execute_ds(wave, pc, instruction)?;
             }
             // Every other instruction computes register values or accesses global memory.
             LoweredInstr::ScalarLoad { .. }
