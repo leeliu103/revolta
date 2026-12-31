@@ -47,6 +47,14 @@ pub enum ScalarSrc {
     Const(u32),
 }
 
+/// A 64-bit scalar ALU source: an aligned SGPR pair or a constant (a sign-extended inline
+/// integer, or a 32-bit literal with a clear sign bit).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScalarSrc64 {
+    Sgprs([Sgpr; 2]),
+    Const(u64),
+}
+
 /// A 32-bit scalar ALU operation of two sources over words, with its effect on SCC.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScalarOp32 {
@@ -91,6 +99,12 @@ pub enum ScalarUnaryOpF32 {
     CvtU32F32,
     /// `1 / src`, the reciprocal integer division expansions use.
     RcpF32,
+}
+
+/// A 64-bit scalar shift; the count uses its low six bits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScalarShift64 {
+    LShlB64,
 }
 
 /// A scalar comparison of two words, which writes SCC.
@@ -201,6 +215,13 @@ pub enum LoweredInstr {
         src0: ScalarSrc,
         src1: ScalarSrc,
     },
+    /// `dst = src op shift`; SCC is whether the result is nonzero.
+    ShiftScalar64 {
+        op: ScalarShift64,
+        dst: [Sgpr; 2],
+        src: ScalarSrc64,
+        shift: ScalarSrc,
+    },
     ScalarCmp {
         op: ScalarCmpOp,
         src0: ScalarSrc,
@@ -247,6 +268,7 @@ impl LoweredInstr {
             Self::ScalarUnary32 { .. } => "scalar op (1 source)",
             Self::ScalarUnaryF32 { .. } => "scalar float op (1 source)",
             Self::ScalarMulF32 { .. } => "s_mul_f32",
+            Self::ShiftScalar64 { .. } => "scalar shift (64-bit)",
             Self::ScalarCmp { .. } => "s_cmp",
             Self::BinOp { .. } => "vector op",
             Self::TernaryOp { .. } => "vector op (3 sources)",

@@ -5,8 +5,8 @@
 use revolta_expr::symbolic_full::{ExprId, Real, Type, Width};
 
 use crate::ir::{
-    LoweredInstr, ScalarCmpOp, ScalarLoadDst, ScalarOp32, ScalarSrc, ScalarUnaryOp32,
-    ScalarUnaryOpF32, Sgpr,
+    LoweredInstr, ScalarCmpOp, ScalarLoadDst, ScalarOp32, ScalarShift64, ScalarSrc, ScalarSrc64,
+    ScalarUnaryOp32, ScalarUnaryOpF32, Sgpr,
 };
 
 use super::wave::{WaveId, WaveRegisters, f32_from_bits, truncate_to_u32};
@@ -113,6 +113,21 @@ impl Interpreter<'_> {
                 let value = self.arena.mul(F32, a, b);
                 self.waves[wave].registers.write_sgpr(*dst, value)
             }
+            LoweredInstr::ShiftScalar64 {
+                op,
+                dst,
+                src,
+                shift,
+            } => {
+                let value = self.read_scalar64(wave, *src)?;
+                let shift = self.read_scalar_word(wave, *shift)? & 63;
+                let value = match op {
+                    ScalarShift64::LShlB64 => value << shift,
+                };
+                let registers = &mut self.waves[wave].registers;
+                registers.write_scc(value != 0);
+                registers.write_sgpr_pair(&mut self.arena, *dst, value)
+            }
             LoweredInstr::ScalarCmp { op, src0, src1 } => {
                 let a = self.read_scalar_word(wave, *src0)?;
                 let b = self.read_scalar_word(wave, *src1)?;
@@ -190,6 +205,17 @@ impl Interpreter<'_> {
             registers.write_scc(scc);
         }
         Ok(())
+    }
+
+    /// A 64-bit source's concrete value.
+    fn read_scalar64(&self, wave: WaveId, src: ScalarSrc64) -> Result<u64, EvalError> {
+        match src {
+            ScalarSrc64::Sgprs(pair) => {
+                let registers = &self.waves[wave].registers;
+                registers.read_sgpr_pair(&self.arena, pair)
+            }
+            ScalarSrc64::Const(value) => Ok(value),
+        }
     }
 
     /// Load `N` words of kernel arguments into `dst`, pending until a wait.
@@ -522,6 +548,35 @@ mod tests {
             nan_constant,
             Err(EvalError::InvalidFloatConstant(0x7fc0_0000))
         );
+    }
+
+    #[test]
+    fn a_64_bit_left_shift_uses_its_counts_low_six_bits() {
+        // s[2:3] holds 0x8000_0000_c000_0000; a count of 81 shifts by 17.
+        let lines = [
+            "s_mov_b32 s2, 0xc0000000",
+            "s_mov_b32 s3, 0x80000000",
+            "s_mov_b32 s4, 81",
+            "s_lshl_b64 s[6:7], s[2:3], 17",
+            "s_lshl_b64 s[8:9], s[2:3], s4",
+            "s_cselect_b32 s10, 1, 2",
+            "s_lshl_b64 s[12:13], s[2:3], 63",
+            "s_cselect_b32 s11, 1, 2",
+        ];
+        let kernel = lower(&COPY.replace("v_lshlrev_b32_e32 v0, 2, v0", &lines.join("\n\t")));
+        let kernarg = kernarg();
+        let mut interp = interpreter(&kernel, &LAUNCH, &kernarg);
+        for instruction in &kernel.instructions.as_slice()[1..=lines.len()] {
+            interp.execute_scalar(WAVE, instruction).unwrap();
+        }
+        let registers = &interp.waves[WAVE].registers;
+        let word = |reg| registers.read_sgpr_word(&interp.arena, Sgpr(reg));
+
+        // Bits 31 and 30 land on bits 48 and 47 and bit 63 is shifted out, which sets SCC.
+        assert_eq!([6, 7].map(word), [Ok(0), Ok(0x0001_8000)]);
+        assert_eq!([8, 9, 10].map(word), [Ok(0), Ok(0x0001_8000), Ok(1)]);
+        // A count of 63 shifts every set bit out, which clears SCC.
+        assert_eq!([12, 13, 11].map(word), [Ok(0), Ok(0), Ok(2)]);
     }
 
     #[test]

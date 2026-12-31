@@ -8,7 +8,7 @@ use id_collections::IdVec;
 use crate::frontend::ast::{Instruction, Kernel, Operand, RegFile};
 use crate::ir::{
     self, GlobalAddress, GlobalLoadDst, GlobalStoreSrc, LoweredInstr, LoweredKernel, ScalarCmpOp,
-    ScalarLoadDst, ScalarSrc, Sgpr, Vgpr, Vop3Src,
+    ScalarLoadDst, ScalarSrc, ScalarSrc64, Sgpr, Vgpr, Vop3Src,
 };
 
 #[derive(Debug, PartialEq, Eq)]
@@ -140,6 +140,7 @@ fn lower_instruction(instruction: &Instruction) -> Result<LoweredInstr, &'static
                 src1,
             })
         }
+        ("s_lshl_b64", operands) => lower_scalar_shift64(ir::ScalarShift64::LShlB64, operands),
         ("s_cmp_ge_u32", operands) => lower_scalar_cmp(ir::ScalarCmpOp::GeU32, operands),
         ("v_and_b32_e32", operands) => lower_bin_op(ir::BinOp::And32, operands),
         ("v_or_b32_e32", operands) => lower_bin_op(ir::BinOp::Or32, operands),
@@ -234,6 +235,22 @@ fn lower_scalar_unary_f32(
     })
 }
 
+fn lower_scalar_shift64(
+    op: ir::ScalarShift64,
+    operands: &[Operand],
+) -> Result<LoweredInstr, &'static str> {
+    let [dst, src, shift] = operands else {
+        return Err("unsupported operand count");
+    };
+    let (src, shift) = scalar_source64_and_word(src, shift)?;
+    Ok(LoweredInstr::ShiftScalar64 {
+        op,
+        dst: sgprs(dst).ok_or("expected an aligned SGPR destination pair")?,
+        src,
+        shift,
+    })
+}
+
 fn lower_scalar_cmp(op: ScalarCmpOp, operands: &[Operand]) -> Result<LoweredInstr, &'static str> {
     let [src0, src1] = operands else {
         return Err("unsupported operand count");
@@ -267,6 +284,41 @@ fn scalar_source(operand: &Operand) -> Option<ScalarSrc> {
     word(operand)
         .map(ScalarSrc::Const)
         .or_else(|| scalar_register(operand).map(ScalarSrc::Sgpr))
+}
+
+/// Supported 64-bit sources are register pairs and constants. Inline integers sign-extend,
+/// and a literal must have a clear sign bit, so zero and sign extension agree.
+fn scalar_source64(operand: &Operand) -> Result<ScalarSrc64, &'static str> {
+    match operand {
+        Operand::Imm(value) if (-16..=i64::from(i32::MAX)).contains(value) => {
+            Ok(ScalarSrc64::Const(*value as u64))
+        }
+        _ => sgprs(operand)
+            .map(ScalarSrc64::Sgprs)
+            .ok_or("expected an SGPR pair or a constant with a defined 64-bit extension"),
+    }
+}
+
+/// Whether a 64-bit source is a constant that only a literal can encode.
+fn is_literal64(src: ScalarSrc64) -> bool {
+    matches!(src, ScalarSrc64::Const(bits) if !(-16..=64).contains(&(bits as i64)))
+}
+
+/// A 64-bit source and a 32-bit count or index, which share the one 32-bit literal.
+fn scalar_source64_and_word(
+    src: &Operand,
+    word: &Operand,
+) -> Result<(ScalarSrc64, ScalarSrc), &'static str> {
+    let src = scalar_source64(src)?;
+    let word = scalar_source(word).ok_or("expected an SGPR or a 32-bit constant count or index")?;
+    if let (ScalarSrc64::Const(wide), ScalarSrc::Const(bits)) = (src, word)
+        && is_literal64(src)
+        && !is_inline(bits)
+        && wide != u64::from(bits)
+    {
+        return Err("expected at most one 32-bit literal");
+    }
+    Ok((src, word))
 }
 
 /// Each source is a register or a constant.
@@ -639,6 +691,30 @@ mod tests {
         let one_source = instruction_error(&with("s_mul_f32 s3, s3"));
         let count = "unsupported operand count";
         assert_eq!(one_source, (1, "s_mul_f32".into(), count));
+    }
+
+    #[test]
+    fn lowers_a_64_bit_left_shift() {
+        let with = |line: &str| COPY.replace("v_lshlrev_b32_e32 v0, 2, v0", line);
+        let lowered = |line: &str| lower(&with(line)).unwrap().instructions.as_slice()[1].clone();
+
+        // The count is one word, not a pair.
+        let by_constant = ShiftScalar64 {
+            op: ir::ScalarShift64::LShlB64,
+            dst: [Sgpr(0), Sgpr(1)],
+            src: ScalarSrc64::Sgprs([Sgpr(8), Sgpr(9)]),
+            shift: ScalarSrc::Const(17),
+        };
+        assert_eq!(lowered("s_lshl_b64 s[0:1], s[8:9], 17"), by_constant);
+        let pair = instruction_error(&with("s_lshl_b64 s[0:1], s[8:9], s[6:7]"));
+        let count = "expected an SGPR or a 32-bit constant count or index";
+        assert_eq!(pair, (1, "s_lshl_b64".into(), count));
+
+        // A shifted literal and a literal count fit one encoding only when they are equal.
+        let literals = instruction_error(&with("s_lshl_b64 s[2:3], 100, 200"));
+        let reason = "expected at most one 32-bit literal";
+        assert_eq!(literals, (1, "s_lshl_b64".into(), reason));
+        assert!(lower(&with("s_lshl_b64 s[2:3], 100, 100")).is_ok());
     }
 
     #[test]

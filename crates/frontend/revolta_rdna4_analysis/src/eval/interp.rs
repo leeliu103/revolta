@@ -107,6 +107,7 @@ impl<'a> Interpreter<'a> {
             | LoweredInstr::ScalarUnary32 { .. }
             | LoweredInstr::ScalarUnaryF32 { .. }
             | LoweredInstr::ScalarMulF32 { .. }
+            | LoweredInstr::ShiftScalar64 { .. }
             | LoweredInstr::ScalarCmp { .. }
             | LoweredInstr::WaitCnt { .. }
             | LoweredInstr::Nop => self.execute_scalar(wave, instruction)?,
@@ -145,6 +146,7 @@ impl<'a> Interpreter<'a> {
             | LoweredInstr::ScalarUnary32 { .. }
             | LoweredInstr::ScalarUnaryF32 { .. }
             | LoweredInstr::ScalarMulF32 { .. }
+            | LoweredInstr::ShiftScalar64 { .. }
             | LoweredInstr::ScalarCmp { .. }
             | LoweredInstr::WaitCnt { .. }
             | LoweredInstr::Nop
