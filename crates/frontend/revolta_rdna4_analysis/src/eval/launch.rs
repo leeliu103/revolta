@@ -126,14 +126,14 @@ pub fn initialize_waves(
             // Split the 64-bit address across two SGPRs, the low word first.
             let low = arena.int((launch.kernarg_address & u64::from(u32::MAX)) as i64);
             let high = arena.int((launch.kernarg_address >> 32) as i64);
-            registers.write_sgpr(Sgpr(kernarg_sgpr), low);
-            registers.write_sgpr(Sgpr(kernarg_sgpr + 1), high);
+            registers.write_sgpr(Sgpr(kernarg_sgpr), low)?;
+            registers.write_sgpr(Sgpr(kernarg_sgpr + 1), high)?;
         }
 
         // Initialize each lane's work-item index along X in v0.
         for lane in 0..LANES {
             let id = arena.int(i64::from(wave.0 * lanes + lane as u32));
-            registers.write_vgpr(lane, Vgpr(0), id);
+            registers.write_vgpr(lane, Vgpr(0), id)?;
         }
 
         waves.push(WaveState::new(registers));
