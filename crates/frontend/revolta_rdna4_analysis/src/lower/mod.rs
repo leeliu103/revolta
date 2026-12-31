@@ -99,6 +99,10 @@ fn lower_instruction(instruction: &Instruction) -> Result<LoweredInstr, &'static
             base,
             offset,
         ),
+        ("s_add_co_i32", operands) => lower_scalar_op32(ir::ScalarOp32::AddI32, operands),
+        ("s_sub_co_i32", operands) => lower_scalar_op32(ir::ScalarOp32::SubI32, operands),
+        ("s_mul_i32", operands) => lower_scalar_op32(ir::ScalarOp32::MulI32, operands),
+        ("s_mul_hi_u32", operands) => lower_scalar_op32(ir::ScalarOp32::MulHiU32, operands),
         ("s_and_b32", operands) => lower_scalar_op32(ir::ScalarOp32::AndB32, operands),
         ("s_xor_b32", operands) => lower_scalar_op32(ir::ScalarOp32::XorB32, operands),
         ("s_lshl_b32", operands) => lower_scalar_op32(ir::ScalarOp32::LShlB32, operands),
@@ -444,6 +448,20 @@ mod tests {
         assert_eq!(op("s_lshr_b32 s2, s2, 29"), ir::ScalarOp32::LShrB32);
         assert_eq!(op("s_ashr_i32 s2, ttmp9, 31"), ir::ScalarOp32::AShrI32);
         assert_eq!(op("s_xor_b32 s8, s15, s14"), ir::ScalarOp32::XorB32);
+    }
+
+    #[test]
+    fn lowers_the_scalar_arithmetic() {
+        let with = |line: &str| COPY.replace("v_lshlrev_b32_e32 v0, 2, v0", line);
+        let op = |line: &str| match &lower(&with(line)).unwrap().instructions.as_slice()[1] {
+            ScalarOp32 { op, .. } => *op,
+            other => panic!("expected a scalar operation, not {other:?}"),
+        };
+
+        assert_eq!(op("s_add_co_i32 s2, ttmp9, s2"), ir::ScalarOp32::AddI32);
+        assert_eq!(op("s_sub_co_i32 s2, 1, s12"), ir::ScalarOp32::SubI32);
+        assert_eq!(op("s_mul_i32 s8, s8, s3"), ir::ScalarOp32::MulI32);
+        assert_eq!(op("s_mul_hi_u32 s8, s3, s8"), ir::ScalarOp32::MulHiU32);
     }
 
     #[test]

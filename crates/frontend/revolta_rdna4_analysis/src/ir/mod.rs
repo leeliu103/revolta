@@ -50,6 +50,14 @@ pub enum ScalarSrc {
 /// A 32-bit scalar ALU operation of two sources over words, with its effect on SCC.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScalarOp32 {
+    /// SCC is the signed overflow.
+    AddI32,
+    /// SCC is the signed overflow.
+    SubI32,
+    /// The low word of the product; SCC is unchanged.
+    MulI32,
+    /// The high word of the unsigned product; SCC is unchanged.
+    MulHiU32,
     /// SCC is whether the result is nonzero, as for every op below.
     AndB32,
     XorB32,

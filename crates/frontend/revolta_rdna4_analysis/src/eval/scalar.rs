@@ -169,6 +169,16 @@ fn scalar_op32(
 ) -> Result<(u32, Option<bool>), EvalError> {
     let scc_if_nonzero = |value: u32| (value, Some(value != 0));
     Ok(match op {
+        ScalarOp32::AddI32 => {
+            let (sum, overflow) = (a as i32).overflowing_add(b as i32);
+            (sum as u32, Some(overflow))
+        }
+        ScalarOp32::SubI32 => {
+            let (difference, overflow) = (a as i32).overflowing_sub(b as i32);
+            (difference as u32, Some(overflow))
+        }
+        ScalarOp32::MulI32 => (a.wrapping_mul(b), None),
+        ScalarOp32::MulHiU32 => (((u64::from(a) * u64::from(b)) >> 32) as u32, None),
         ScalarOp32::AndB32 => scc_if_nonzero(a & b),
         ScalarOp32::XorB32 => scc_if_nonzero(a ^ b),
         ScalarOp32::LShlB32 => scc_if_nonzero(a << (b & 31)),
@@ -318,6 +328,26 @@ mod tests {
             let unwritten = EvalError::UninitializedSgpr(Sgpr::TTMP8);
             assert_eq!(interp.execute_scalar(wave, instruction), Err(unwritten));
         }
+    }
+
+    #[test]
+    fn computes_scalar_arithmetic_and_its_scc() {
+        let registers = WaveRegisters::default();
+        let compute = |op, a: i32, b: i32| {
+            let (value, scc) = scalar_op32(&registers, op, a as u32, b as u32).unwrap();
+            (value as i32, scc)
+        };
+        let (min, max) = (i32::MIN, i32::MAX);
+
+        // SCC is the signed overflow of a sum or a difference.
+        assert_eq!(compute(ScalarOp32::AddI32, max, 1), (min, Some(true)));
+        assert_eq!(compute(ScalarOp32::AddI32, -1, 1), (0, Some(false)));
+        assert_eq!(compute(ScalarOp32::SubI32, 0, min), (min, Some(true)));
+        assert_eq!(compute(ScalarOp32::SubI32, 3, 5), (-2, Some(false)));
+
+        // A product leaves SCC unchanged; the high word of the unsigned 0xffff_ffff * 2 is 1.
+        assert_eq!(compute(ScalarOp32::MulI32, 0x10003, -2), (-0x20006, None));
+        assert_eq!(compute(ScalarOp32::MulHiU32, -1, 2), (1, None));
     }
 
     #[test]
