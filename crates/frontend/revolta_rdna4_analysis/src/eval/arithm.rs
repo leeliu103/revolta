@@ -24,7 +24,11 @@ pub(super) fn evaluate_bin_op(
     // Integer operations need concrete words: a symbolic value is a float, without known bits.
     concrete_words(arena, lane, [a, b])?;
     Ok(match op {
+        BinOp::And32 => arena.bit_and(B32, a, b),
+        BinOp::Or32 => arena.bit_or(B32, a, b),
+        BinOp::Xor32 => arena.bit_xor(B32, a, b),
         BinOp::LShlRev32 => shl32(arena, b, a),
+        BinOp::LShrRev32 => lshr32(arena, b, a),
     })
 }
 
@@ -61,6 +65,12 @@ fn shl32(arena: &mut ExprArena, value: ExprId, shift: ExprId) -> ExprId {
     low_word(arena, shifted)
 }
 
+/// The logical `value >> (shift & 31)`.
+fn lshr32(arena: &mut ExprArena, value: ExprId, shift: ExprId) -> ExprId {
+    let amount = low_five_bits(arena, shift);
+    arena.lshr(B32, value, amount)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -87,6 +97,42 @@ mod tests {
         assert_eq!(shifted(5, 34), Some(20));
         assert_eq!(shifted(5, 32), Some(5));
         assert_eq!(shifted(0xffff_ffff, 4), Some(0xffff_fff0));
+    }
+
+    /// `op` of a constant first source and `value` in one lane.
+    fn word_op(arena: &mut ExprArena, op: BinOp, constant: u32, value: u32) -> Option<i64> {
+        let mut registers = WaveRegisters::default();
+        let word = arena.int(i64::from(value));
+        registers.write_vgpr(3, Vgpr(1), word).unwrap();
+
+        let (constant, value) = (Vop3Src::Inline(constant), Vop3Src::Vgpr(Vgpr(1)));
+        let result = evaluate_bin_op(arena, &registers, 3, op, constant, value).unwrap();
+        arena.as_int_const(result)
+    }
+
+    #[test]
+    fn shifts_right_logically_by_the_low_five_bits() {
+        let mut arena = ExprArena::new();
+        let mut shifted = |value, count| word_op(&mut arena, BinOp::LShrRev32, count, value);
+
+        assert_eq!(shifted(0x8000_0010, 2), Some(0x2000_0004));
+        assert_eq!(shifted(0x8000_0010, 34), Some(0x2000_0004));
+        assert_eq!(shifted(0x8000_0010, 32), Some(0x8000_0010));
+        assert_eq!(shifted(0x8000_0000, 31), Some(1));
+    }
+
+    #[test]
+    fn ands_ors_and_xors_words() {
+        let mut arena = ExprArena::new();
+
+        assert_eq!(word_op(&mut arena, BinOp::And32, 56, 0xffff_ffff), Some(56));
+        assert_eq!(word_op(&mut arena, BinOp::And32, 56, 0x13), Some(0x10));
+
+        assert_eq!(word_op(&mut arena, BinOp::Or32, 28, 0x60), Some(0x7c));
+        assert_eq!(word_op(&mut arena, BinOp::Or32, 28, 0x14), Some(0x1c));
+
+        assert_eq!(word_op(&mut arena, BinOp::Xor32, 64, 0x45), Some(5));
+        assert_eq!(word_op(&mut arena, BinOp::Xor32, 64, 5), Some(0x45));
     }
 
     #[test]

@@ -124,8 +124,13 @@ pub struct GlobalAddress {
 /// low five bits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BinOp {
+    And32,
+    Or32,
+    Xor32,
     /// `src1 << src0`.
     LShlRev32,
+    /// The logical `src1 >> src0`.
+    LShrRev32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

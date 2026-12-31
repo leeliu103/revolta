@@ -111,7 +111,11 @@ fn lower_instruction(instruction: &Instruction) -> Result<LoweredInstr, &'static
         ("s_bfe_u32", operands) => lower_scalar_op32(ir::ScalarOp32::BfeU32, operands),
         ("s_cselect_b32", operands) => lower_scalar_op32(ir::ScalarOp32::CSelectB32, operands),
         ("s_cmp_ge_u32", operands) => lower_scalar_cmp(ir::ScalarCmpOp::GeU32, operands),
+        ("v_and_b32_e32", operands) => lower_bin_op(ir::BinOp::And32, operands),
+        ("v_or_b32_e32", operands) => lower_bin_op(ir::BinOp::Or32, operands),
+        ("v_xor_b32_e32", operands) => lower_bin_op(ir::BinOp::Xor32, operands),
         ("v_lshlrev_b32_e32", operands) => lower_bin_op(ir::BinOp::LShlRev32, operands),
+        ("v_lshrrev_b32_e32", operands) => lower_bin_op(ir::BinOp::LShrRev32, operands),
         ("global_load_b32", [dst, vaddr, saddr]) => Ok(GlobalLoad {
             dst: GlobalLoadDst::B32(vgpr(dst).ok_or("expected one destination VGPR")?),
             address: global_address(vaddr, saddr)?,
@@ -407,6 +411,20 @@ mod tests {
             instruction_error(&with("global_load_b32 v1, v0", "global_load_b32 v1")),
             (3, "global_load_b32".into(), "unsupported operand count")
         );
+    }
+
+    #[test]
+    fn lowers_the_vector_bitwise_operations_and_a_right_shift() {
+        let with = |line: &str| COPY.replace("v_lshlrev_b32_e32 v0, 2, v0", line);
+        let op = |line: &str| match &lower(&with(line)).unwrap().instructions.as_slice()[1] {
+            BinOp { op, .. } => *op,
+            other => panic!("expected a vector operation of two sources, not {other:?}"),
+        };
+
+        assert_eq!(op("v_and_b32_e32 v1, 24, v0"), ir::BinOp::And32);
+        assert_eq!(op("v_or_b32_e32 v162, 16, v161"), ir::BinOp::Or32);
+        assert_eq!(op("v_xor_b32_e32 v0, v0, v5"), ir::BinOp::Xor32);
+        assert_eq!(op("v_lshrrev_b32_e32 v161, 1, v4"), ir::BinOp::LShrRev32);
     }
 
     #[test]
