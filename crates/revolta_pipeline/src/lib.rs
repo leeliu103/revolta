@@ -9,7 +9,8 @@
 //! backend   verify outputs via canonicalization or Lean (`verify_kernel_*` ends here)
 //! ```
 //!
-//! `result` holds the return types, `error` holds failure types, and `render` formats reports.
+//! `result` holds the return types, `error` holds failure types, `render` formats reports, and
+//! `stores` tracks the output elements the workgroups of a launch store.
 
 mod backend;
 mod error;
@@ -18,6 +19,7 @@ mod input;
 mod render;
 mod result;
 mod spec;
+mod stores;
 mod verify;
 
 pub use verify::{verify_kernel_canonical, verify_kernel_lean, verify_race};
@@ -32,8 +34,9 @@ pub use revolta_lean::LeanModule;
 
 pub use frontend::Isa;
 pub use render::{DEFAULT_OUTPUTS_SHOWN, ListedChecks};
-pub use result::{AnalyzedKernel, KernelVerification, StageTimes};
+pub use result::{AnalyzedKernel, KernelVerification, StageTimes, WorkgroupsAnalyzed};
 
 pub use error::{EquivalenceFailure, LocatedParseError, PipelineError, SourcePosition};
 pub use frontend::FrontendError;
 pub use spec::InvalidSpec;
+pub use stores::StoreConflict;

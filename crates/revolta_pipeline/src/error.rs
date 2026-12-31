@@ -15,6 +15,7 @@ use crate::backend::{
 use crate::frontend::{FrontendError, FrontendFailure};
 use crate::result::AnalyzedKernel;
 use crate::spec::{IndexCheckError, InvalidSpec};
+use crate::stores::StoreConflict;
 
 #[derive(Debug)]
 pub enum PipelineError {
@@ -35,6 +36,11 @@ pub enum PipelineError {
     InvalidSpec(InvalidSpec),
     Frontend(FrontendError),
     GraphCheckFailed(Box<AnalyzedKernel>),
+    /// `kernel` is the later of the two workgroups in conflict.
+    StoreConflict {
+        kernel: Box<AnalyzedKernel>,
+        conflict: StoreConflict,
+    },
     EquivalenceFailed {
         kernel: Box<AnalyzedKernel>,
         cause: EquivalenceFailure,
@@ -81,7 +87,9 @@ pub struct SourcePosition {
 impl PipelineError {
     pub fn kernel(&self) -> Option<&AnalyzedKernel> {
         match self {
-            Self::GraphCheckFailed(kernel) | Self::EquivalenceFailed { kernel, .. } => Some(kernel),
+            Self::GraphCheckFailed(kernel)
+            | Self::StoreConflict { kernel, .. }
+            | Self::EquivalenceFailed { kernel, .. } => Some(kernel),
             _ => None,
         }
     }
@@ -195,6 +203,7 @@ impl fmt::Display for PipelineError {
                 GraphConclusion::Rejected => "the graph checks rejected the kernel",
                 _ => "the graph checks could not verify the kernel",
             }),
+            Self::StoreConflict { conflict, .. } => write!(f, "{conflict}"),
             Self::EquivalenceFailed { cause, .. } => write!(f, "{cause}"),
         }
     }

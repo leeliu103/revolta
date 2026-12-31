@@ -15,12 +15,13 @@
 //! }
 //! ```
 //!
-//! Only `block`, the workgroup, is required; workgroup (0, 0, 0) of `grid` is analyzed. An
-//! array is `in` or `out`, its elements 32-bit words, each output word read as an f32, or
-//! f16 values when its `dtype` is `f16`, laid out as `revolta_common::launch` says. The
-//! parameters fill the argument buffer at `0x1000` as clang lays out kernel arguments, each at
-//! the next offset aligned to its size: a 64-bit array base (`ptr`), a 32-bit integer (`int`)
-//! or an f32 (`float`).
+//! Only `block`, the workgroup, is required. `grid` is a row of workgroups along X, each of
+//! which is analyzed on its own: a kernel is handed only its workgroup's X, so workgroups that
+//! differ in Y or Z would run alike. An array is `in` or `out`, its elements 32-bit words,
+//! each output word read as an f32, or f16 values when its `dtype` is `f16`, laid out as
+//! `revolta_common::launch` says. The parameters fill the argument buffer at `0x1000` as clang
+//! lays out kernel arguments, each at the next offset aligned to its size: a 64-bit array base
+//! (`ptr`), a 32-bit integer (`int`) or an f32 (`float`).
 
 use revolta_common::launch::{self, ArrayKind as LaunchKind, Dims, ParamValue, PlacedArray};
 use serde::Deserialize;
@@ -54,6 +55,9 @@ impl Rdna4AnalysisConfig {
         let grid_size = raw
             .grid
             .map_or(Ok((1, 1, 1)), |grid| grid.resolve("grid"))?;
+        if !matches!(grid_size, (1.., 1, 1)) {
+            return Err("`grid` must be one or more workgroups along X".to_string());
+        }
         let dynamic_lds_bytes = u32::try_from(raw.dynamic_shared_bytes)
             .map_err(|_| "`dynamic_shared_bytes` does not fit 32 bits".to_string())?;
 
@@ -199,5 +203,9 @@ mod tests {
             error(r#"{"block": 64, "params": [{"sym": "alpha"}]}"#)
                 .contains("parameter 0: `sym` 'alpha' has no bytes")
         );
+        for grid in ["[0]", "[2, 2]", "[2, 1, 2]"] {
+            let launch = format!(r#"{{"block": 64, "grid": {grid}}}"#);
+            assert!(error(&launch).contains("`grid` must be one or more workgroups along X"));
+        }
     }
 }

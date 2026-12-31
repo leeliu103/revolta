@@ -35,6 +35,9 @@ pub(crate) fn to_py_error(err: PipelineError) -> PyErr {
         PipelineError::GraphCheckFailed(kernel) => {
             GraphCheckError::new_err(kernel.format_graph(ListedChecks::Failing))
         }
+        PipelineError::StoreConflict { conflict, .. } => {
+            GraphCheckError::new_err(conflict.to_string())
+        }
         PipelineError::EquivalenceFailed {
             cause: EquivalenceFailure::LeanProve(err),
             ..

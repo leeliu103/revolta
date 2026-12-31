@@ -1,9 +1,11 @@
-//! Execute workgroup 0 of an AMD gfx1201 kernel and record its event graph.
+//! Execute one workgroup of an AMD gfx1201 launch at a time and record its event graph. A
+//! workgroup runs alike whatever the others store: it loads only input arrays, which no store
+//! writes.
 
 use revolta_common::logging::info;
 use revolta_common::timing::timed;
 use revolta_rdna4_analysis::frontend::parse::parse_kernel;
-use revolta_rdna4_analysis::{Rdna4AnalysisConfig, Terminal, analyze};
+use revolta_rdna4_analysis::{Rdna4AnalysisConfig, Terminal, WorkgroupLaunch, analyze};
 use serde_json::{Map, Value};
 
 use super::{FrontendError, FrontendFailure, KernelExecution, select_kernel_name};
@@ -13,13 +15,25 @@ pub(super) fn accepts(source: &str) -> bool {
     revolta_rdna4_analysis::declares_gfx1201(source)
 }
 
+/// How many workgroups the launch's grid has: a row along X, each numbered by its X.
+pub(super) fn workgroups(launch: &Map<String, Value>) -> Result<u32, FrontendFailure> {
+    let config = Rdna4AnalysisConfig::from_launch(launch).map_err(FrontendError::Launch)?;
+    Ok(config.launch.grid_size.0)
+}
+
 /// The default kernel is the source's only `.amdhsa_kernel` descriptor.
 pub(super) fn execute(
     source: &str,
     kernel: Option<&str>,
     launch: &Map<String, Value>,
+    workgroup: u32,
 ) -> Result<KernelExecution, FrontendFailure> {
     let config = Rdna4AnalysisConfig::from_launch(launch).map_err(FrontendError::Launch)?;
+    let workgroup_id = (workgroup, 0, 0);
+    let workgroup_launch = WorkgroupLaunch {
+        workgroup_id,
+        ..config.launch
+    };
     let selected_kernel = select_kernel_name(kernel, || parse_kernel_descriptors(source))?;
 
     let (parsed_kernel, parse) = timed(|| parse_kernel(source, &selected_kernel));
@@ -31,14 +45,14 @@ pub(super) fn execute(
 
     let (wg_x, wg_y, wg_z) = config.launch.workgroup_size;
     info!(
-        "[analysis] RDNA 4 kernel '{selected_kernel}': running workgroup 0 ({wg_x}x{wg_y}x{wg_z} \
-         work-items) and extracting its event graph"
+        "[analysis] RDNA 4 kernel '{selected_kernel}': running workgroup {workgroup} \
+         ({wg_x}x{wg_y}x{wg_z} work-items) and extracting its event graph"
     );
 
     let (analysis, execute) = timed(|| {
         analyze(
             &parsed_kernel,
-            &config.launch,
+            &workgroup_launch,
             &config.kernarg,
             &config.arrays,
         )

@@ -3,11 +3,14 @@
 use std::collections::HashMap;
 
 use revolta_equivalence::check::EquivCheckOptions;
-use revolta_pipeline::{CanonicalCheckError, CanonicalCoverage, check_equivalence};
+use revolta_pipeline::{
+    CanonicalBackend, CanonicalCheckError, CanonicalCoverage, FrontendError, PipelineError,
+    SpecInput, SpecSource, check_equivalence, verify_kernel_canonical,
+};
 
 use crate::common;
 
-use common::rdna4::{GEMM_FP16_DIMS, rdna4_fixture, run_gemm_fp16};
+use common::rdna4::{GEMM_FP16_DIMS, copy_launch, rdna4_fixture, run_gemm_fp16};
 
 const GEMM_SPEC: &str =
     include_str!("../../../backend/revolta_equivalence/tests/specs/matmul_transposed.spec");
@@ -67,4 +70,25 @@ fn rdna4_gemm_fp16_against_the_product_with_b_untransposed_is_refuted() {
         ),
         "expected a confirmed difference, got {verdict:?}"
     );
+}
+
+// Test that a spec is refused for a launch of several workgroups: it states the launch's
+// whole output, which no workgroup of several stores.
+#[test]
+fn rdna4_copy_grid_on_several_workgroups_is_refused_a_spec() {
+    let launch = copy_launch("success/copy_grid", 3, 192);
+    let copy = "dim N; array in[N]; array out[N]; out[i] = in[i];";
+    let spec = SpecInput {
+        source: SpecSource::SpecTextOrFilePath(copy.to_string()),
+        dims: HashMap::from([("N".to_string(), 192)]),
+    };
+    let error = verify_kernel_canonical(&launch, &spec, &CanonicalBackend::default())
+        .err()
+        .unwrap();
+
+    let refusal = "a spec is compared with one workgroup, and the launch has 3";
+    assert!(matches!(
+        error,
+        PipelineError::Frontend(FrontendError::Launch(message)) if message == refusal
+    ));
 }

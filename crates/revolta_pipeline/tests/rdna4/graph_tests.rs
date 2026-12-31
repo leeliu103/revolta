@@ -3,15 +3,19 @@
 //! wait on `dscnt` that completes it; each store to global memory is an async operation that
 //! no wait joins; each barrier phase gathers the waves' signals into a generation that their
 //! waits resume from. Race-free kernels must conclude `Verified`, and racy ones must fail the
-//! memory-conflict check with the expected pair of accesses.
+//! memory-conflict check with the expected pair of accesses; a launch whose workgroups store
+//! one output element must fail with that element and the pair of workgroups.
 
 use crate::common;
 
 use revolta_graph::AccessMode::{Read, Write};
 use revolta_graph::{ConflictKind, GraphConclusion, Space};
+use revolta_pipeline::{PipelineError, StoreConflict, WorkgroupsAnalyzed, verify_race};
 use revolta_rdna4_analysis::Terminal;
 
-use common::rdna4::{Rdna4Checked, gemm_fp16_without, rdna4_fixture, run_copy, run_gemm_fp16};
+use common::rdna4::{
+    Rdna4Checked, copy_launch, gemm_fp16_without, rdna4_fixture, run_copy, run_gemm_fp16,
+};
 
 /// Run the copy kernel on 1024 bytes of LDS with `lines` in front of its store, `v2` holding
 /// the offset of the lane's 16 bytes and `v3` that of its lane in the other wave.
@@ -209,4 +213,27 @@ fn gemm_fp16_stores_of_two_waves_to_one_output_race() {
     let waves = races(&run, ConflictKind::WriteWrite, Space::Global, "store");
     assert!(!waves.is_empty());
     assert!(waves.iter().all(|(earlier, later)| earlier != later));
+}
+
+// Test that two workgroups storing one output element are rejected: the copy kernel indexes
+// its arrays by the work-item alone, so each workgroup stores the same 64 words, and the
+// second one meets the first at the first word.
+#[test]
+fn copy_stores_of_two_workgroups_to_one_output_conflict() {
+    let error = verify_race(&copy_launch("success/copy", 3, 64)).unwrap_err();
+    let PipelineError::StoreConflict { kernel, conflict } = error else {
+        panic!("expected a store conflict, got {error}");
+    };
+
+    let expected = StoreConflict {
+        array: "out".into(),
+        index: 0,
+        workgroups: [0, 1],
+    };
+    assert_eq!(conflict, expected);
+    let until_second = WorkgroupsAnalyzed {
+        analyzed: 2,
+        total: 3,
+    };
+    assert_eq!(kernel.workgroups, until_second);
 }

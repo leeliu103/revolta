@@ -82,5 +82,15 @@ pub(crate) fn write_report_and_exprs(
             error,
         })?;
 
-    writeln!(out, "Wrote output expressions to {}", path.display()).map_err(OutputError::Stdout)
+    let workgroups = kernel.workgroups;
+    let of_workgroup = match workgroups.total {
+        1 => String::new(),
+        _ => format!(" of workgroup {}", workgroups.last_analyzed()),
+    };
+    writeln!(
+        out,
+        "Wrote output expressions{of_workgroup} to {}",
+        path.display()
+    )
+    .map_err(OutputError::Stdout)
 }

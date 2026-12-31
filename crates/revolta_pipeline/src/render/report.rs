@@ -7,7 +7,7 @@ use revolta_expr::SymbolicOutputs;
 use super::graph::{ListedChecks, write_graph};
 use crate::backend::{CanonicalCheckError, CanonicalCoverage, CanonicalSolution, LeanSolution};
 use crate::error::{EquivalenceFailure, PipelineError};
-use crate::result::{AnalyzedKernel, KernelVerification};
+use crate::result::{AnalyzedKernel, KernelVerification, WorkgroupsAnalyzed};
 
 pub const DEFAULT_OUTPUTS_SHOWN: u64 = 8;
 
@@ -21,6 +21,11 @@ impl PipelineError {
     pub fn format_report(&self, max_outputs: u64) -> Option<String> {
         match self {
             Self::GraphCheckFailed(kernel) => Some(kernel.format_report(max_outputs)),
+            Self::StoreConflict { kernel, conflict } => {
+                Some(build_report(kernel, max_outputs, |out| {
+                    write!(out, "\nREJECTED: {conflict}")
+                }))
+            }
             Self::EquivalenceFailed { kernel, cause } => {
                 Some(build_report(kernel, max_outputs, |out| {
                     write_equivalence_failure(out, cause)
@@ -66,6 +71,7 @@ fn build_report(
 
     (|| -> fmt::Result {
         writeln!(out, "{} kernel\n  time: {frontend_secs:.3}s", kernel.isa)?;
+        write_workgroups(&mut out, kernel.workgroups)?;
         write_outputs(&mut out, &kernel.outputs, max_outputs)?;
         out.push('\n');
         write_graph(&mut out, kernel, ListedChecks::Every)?;
@@ -91,6 +97,20 @@ fn write_equivalence_failure(out: &mut impl Write, cause: &EquivalenceFailure) -
         | EquivalenceFailure::LeanExtract(_)
         | EquivalenceFailure::LeanProve(_) => write!(out, "\nerror: {cause}"),
     }
+}
+
+/// Which workgroup the report shows, for a launch of several.
+fn write_workgroups(out: &mut impl Write, workgroups: WorkgroupsAnalyzed) -> fmt::Result {
+    let WorkgroupsAnalyzed { analyzed, total } = workgroups;
+    if total == 1 {
+        return Ok(());
+    }
+
+    let last = workgroups.last_analyzed();
+    writeln!(
+        out,
+        "  workgroups: {analyzed} of {total} analyzed, workgroup {last} shown"
+    )
 }
 
 fn write_outputs(

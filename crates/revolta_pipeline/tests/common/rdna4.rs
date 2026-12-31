@@ -8,10 +8,12 @@ use std::path::{Path, PathBuf};
 
 use revolta_expr::SymbolicOutputs;
 use revolta_graph::{GraphConclusion, GraphReport, check_graph};
+use revolta_pipeline::{KernelInput, LaunchSource};
 use revolta_rdna4_analysis::frontend::parse::parse_kernel;
 use revolta_rdna4_analysis::{
     AnalysisResult, ArrayDef, ArrayKind, Element, Terminal, WorkgroupLaunch, analyze,
 };
+use serde_json::json;
 
 /// The source text of the RDNA 4 test kernel `tests/rdna4/<name>.s`.
 #[allow(unused_macros)]
@@ -88,6 +90,27 @@ pub fn array(name: &str, base: u64, kind: ArrayKind) -> ArrayDef {
 /// its graph verifies, compare its outputs with `<name>.out`.
 pub fn check_run(name: &str, arrays: &[ArrayDef]) {
     check_run_kernel(name, kernel_of(name), WORKITEMS, &kernarg(arrays), arrays);
+}
+
+/// The copy kernel `tests/rdna4/<name>.s` as the pipeline launches it, every workgroup in turn:
+/// on `workgroups` workgroups of `WORKITEMS` work-items, with `words` words in each of its
+/// arrays `in` and `out`.
+pub fn copy_launch(name: &str, workgroups: u32, words: u64) -> KernelInput {
+    let launch = json!({
+        "block": WORKITEMS,
+        "grid": [workgroups],
+        "arrays": [
+            {"name": "in", "kind": "in", "dtype": "f32", "shape": [words]},
+            {"name": "out", "kind": "out", "dtype": "f32", "shape": [words]},
+        ],
+        "params": [{"ptr": "in"}, {"ptr": "out"}],
+    });
+
+    KernelInput {
+        kernel_path: fixture(name).with_extension("s"),
+        kernel_name: None,
+        launch_source: LaunchSource::InlineJson(launch.to_string()),
+    }
 }
 
 /// The kernel a fixture is named after: the last component of `success/copy`.

@@ -67,16 +67,28 @@ impl Isa {
         }
     }
 
+    /// How many workgroups of a launch are executed, each on its own: every workgroup of a
+    /// gfx1201 launch, and the one workgroup the other frontends select. Executing several
+    /// apart is sound only if none loads what another stores.
+    pub(crate) fn workgroups(self, launch: &Map<String, Value>) -> Result<u32, FrontendFailure> {
+        match self {
+            Isa::Rdna4 => rdna4::workgroups(launch),
+            Isa::Ptx | Isa::Amd | Isa::Trainium => Ok(1),
+        }
+    }
+
+    /// Execute one of the launch's `workgroups`, which are numbered from 0.
     pub(crate) fn execute(
         self,
         source: &str,
         kernel: Option<&str>,
         launch: &Map<String, Value>,
+        workgroup: u32,
     ) -> Result<KernelExecution, FrontendFailure> {
         match self {
             Isa::Ptx => ptx::execute(source, kernel, launch),
             Isa::Amd => amd::execute(source, kernel, launch),
-            Isa::Rdna4 => rdna4::execute(source, kernel, launch),
+            Isa::Rdna4 => rdna4::execute(source, kernel, launch, workgroup),
             Isa::Trainium => nki::execute(source, kernel, launch),
         }
     }

@@ -19,13 +19,15 @@ pub(crate) struct RaceVerificationPy {
 
 #[pymethods]
 impl RaceVerificationPy {
-    /// Symbolic expressions written to each output array, omitting unwritten elements.
+    /// Symbolic expressions written to each output array, omitting unwritten elements. A launch
+    /// of several workgroups gives those of the last workgroup analyzed.
     #[getter]
     fn outputs(&self) -> Vec<(String, Vec<(u64, String)>)> {
         self.map_outputs(|outputs, index, expr| (index, outputs.arena.display_expr(expr)))
     }
 
-    /// Indices of the elements written in each output array, without rendering expressions.
+    /// Indices of the elements written in each output array, without rendering expressions. A
+    /// launch of several workgroups gives those of the last workgroup analyzed.
     #[getter]
     fn output_indices(&self) -> Vec<(String, Vec<u64>)> {
         self.map_outputs(|_, index, _| index)
