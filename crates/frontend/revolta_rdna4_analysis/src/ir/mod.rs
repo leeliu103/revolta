@@ -82,6 +82,17 @@ pub enum ScalarUnaryOp32 {
     AbsI32,
 }
 
+/// A scalar operation of one source that reads or writes an f32; SCC is unchanged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScalarUnaryOpF32 {
+    /// The u32 source as an f32.
+    CvtF32U32,
+    /// The f32 source truncated toward zero and clamped to the u32 range.
+    CvtU32F32,
+    /// `1 / src`, the reciprocal integer division expansions use.
+    RcpF32,
+}
+
 /// A scalar comparison of two words, which writes SCC.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScalarCmpOp {
@@ -161,6 +172,18 @@ pub enum LoweredInstr {
         dst: Sgpr,
         src: ScalarSrc,
     },
+    /// `dst = op src`.
+    ScalarUnaryF32 {
+        op: ScalarUnaryOpF32,
+        dst: Sgpr,
+        src: ScalarSrc,
+    },
+    /// `dst = src0 * src1` over f32 values; SCC is unchanged.
+    ScalarMulF32 {
+        dst: Sgpr,
+        src0: ScalarSrc,
+        src1: ScalarSrc,
+    },
     ScalarCmp {
         op: ScalarCmpOp,
         src0: ScalarSrc,
@@ -196,6 +219,8 @@ impl LoweredInstr {
             Self::ScalarLoad { .. } => "s_load",
             Self::ScalarOp32 { .. } => "scalar op",
             Self::ScalarUnary32 { .. } => "scalar op (1 source)",
+            Self::ScalarUnaryF32 { .. } => "scalar float op (1 source)",
+            Self::ScalarMulF32 { .. } => "s_mul_f32",
             Self::ScalarCmp { .. } => "s_cmp",
             Self::BinOp { .. } => "vector op",
             Self::GlobalLoad { .. } => "global_load",

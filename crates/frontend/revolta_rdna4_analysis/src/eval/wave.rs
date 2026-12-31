@@ -3,8 +3,9 @@
 use std::collections::VecDeque;
 
 use id_collections::id_type;
+use revolta_expr::arithmetic::convert;
 use revolta_expr::arithmetic::encoding::{self, FloatFormat};
-use revolta_expr::symbolic_full::{ExprArena, ExprId};
+use revolta_expr::symbolic_full::{ExprArena, ExprId, IntegerRounding, Signedness, Type, Width};
 
 use crate::ir::{GlobalAddress, InstrId, Sgpr, Vgpr, Vop3Src};
 
@@ -184,6 +185,12 @@ impl WaveRegisters {
         }
     }
 
+    /// `reg` as an f32 operand: a concrete word is the float its bits encode.
+    pub fn read_f32_sgpr(&self, arena: &mut ExprArena, reg: Sgpr) -> Result<ExprId, EvalError> {
+        let value = self.read_sgpr(reg)?;
+        as_f32(arena, value).ok_or(EvalError::InvalidFloatSgpr(reg))
+    }
+
     /// `lane`'s value of a VOP3 source, as its 32 bits.
     pub fn read_src(
         &self,
@@ -327,6 +334,13 @@ pub(super) fn as_f32(arena: &mut ExprArena, value: ExprId) -> Option<ExprId> {
 /// The f32 that `bits` encode, as an exact real; `None` for a NaN.
 pub(super) fn f32_from_bits(arena: &mut ExprArena, bits: u32) -> Option<ExprId> {
     encoding::constant(arena, FloatFormat::F32, u64::from(bits))
+}
+
+/// A concrete real truncated toward zero and clamped to the u32 range; `None` when symbolic.
+pub(super) fn truncate_to_u32(arena: &ExprArena, value: ExprId) -> Option<u32> {
+    let u32_type = Type::Int(Signedness::Unsigned, Width(32));
+    convert::to_integer(arena, value, IntegerRounding::TowardZero, u32_type)
+        .map(|n| u32::try_from(n).expect("saturated to the u32 range"))
 }
 
 #[cfg(test)]

@@ -104,6 +104,8 @@ impl<'a> Interpreter<'a> {
             }
             LoweredInstr::ScalarOp32 { .. }
             | LoweredInstr::ScalarUnary32 { .. }
+            | LoweredInstr::ScalarUnaryF32 { .. }
+            | LoweredInstr::ScalarMulF32 { .. }
             | LoweredInstr::ScalarCmp { .. }
             | LoweredInstr::WaitCnt { .. } => self.execute_scalar(wave, instruction)?,
             // Every other instruction computes register values or accesses global memory.
@@ -136,6 +138,8 @@ impl<'a> Interpreter<'a> {
             }
             LoweredInstr::ScalarOp32 { .. }
             | LoweredInstr::ScalarUnary32 { .. }
+            | LoweredInstr::ScalarUnaryF32 { .. }
+            | LoweredInstr::ScalarMulF32 { .. }
             | LoweredInstr::ScalarCmp { .. }
             | LoweredInstr::WaitCnt { .. }
             | LoweredInstr::EndPgm => Err(EvalError::UnsupportedInstruction),

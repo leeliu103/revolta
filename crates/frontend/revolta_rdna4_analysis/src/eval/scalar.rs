@@ -1,12 +1,18 @@
 //! Scalar instructions (memory, ALU operations, comparisons and waits) for a wave, as another
-//! `impl Interpreter`. The ALU operates on concrete words.
+//! `impl Interpreter`. The integer ALU operates on concrete words, the float operations on
+//! reals.
+
+use revolta_expr::symbolic_full::{ExprId, Real, Type, Width};
 
 use crate::ir::{
-    LoweredInstr, ScalarCmpOp, ScalarLoadDst, ScalarOp32, ScalarSrc, ScalarUnaryOp32, Sgpr,
+    LoweredInstr, ScalarCmpOp, ScalarLoadDst, ScalarOp32, ScalarSrc, ScalarUnaryOp32,
+    ScalarUnaryOpF32, Sgpr,
 };
 
-use super::wave::{WaveId, WaveRegisters};
+use super::wave::{WaveId, WaveRegisters, f32_from_bits, truncate_to_u32};
 use super::{EvalError, Interpreter};
+
+const F32: Type = Type::Float(Width(32));
 
 /// Read-only kernel argument bytes at a concrete device address.
 pub(super) struct KernargBuffer<'a> {
@@ -70,6 +76,34 @@ impl Interpreter<'_> {
                 };
                 self.write_scalar_word(wave, *dst, value, scc)
             }
+            LoweredInstr::ScalarUnaryF32 { op, dst, src } => {
+                let value = match op {
+                    ScalarUnaryOpF32::CvtF32U32 => {
+                        let word = self.read_scalar_word(wave, *src)?;
+                        self.arena.real(Real::from_i64(i64::from(word)))
+                    }
+                    ScalarUnaryOpF32::CvtU32F32 => {
+                        let a = self.read_scalar_f32(wave, *src)?;
+                        let truncated =
+                            truncate_to_u32(&self.arena, a).ok_or_else(|| match *src {
+                                ScalarSrc::Sgpr(reg) => EvalError::SymbolicSgpr(reg),
+                                ScalarSrc::Const(_) => unreachable!("a float constant is concrete"),
+                            })?;
+                        self.arena.int(i64::from(truncated))
+                    }
+                    ScalarUnaryOpF32::RcpF32 => {
+                        let a = self.read_scalar_f32(wave, *src)?;
+                        self.arena.rcp(F32, a)
+                    }
+                };
+                self.waves[wave].registers.write_sgpr(*dst, value)
+            }
+            LoweredInstr::ScalarMulF32 { dst, src0, src1 } => {
+                let a = self.read_scalar_f32(wave, *src0)?;
+                let b = self.read_scalar_f32(wave, *src1)?;
+                let value = self.arena.mul(F32, a, b);
+                self.waves[wave].registers.write_sgpr(*dst, value)
+            }
             LoweredInstr::ScalarCmp { op, src0, src1 } => {
                 let a = self.read_scalar_word(wave, *src0)?;
                 let b = self.read_scalar_word(wave, *src1)?;
@@ -103,6 +137,19 @@ impl Interpreter<'_> {
         match src {
             ScalarSrc::Sgpr(reg) => self.waves[wave].registers.read_sgpr_word(&self.arena, reg),
             ScalarSrc::Const(bits) => Ok(bits),
+        }
+    }
+
+    /// A scalar source as an f32 operand; a constant is the float its bits encode.
+    fn read_scalar_f32(&mut self, wave: WaveId, src: ScalarSrc) -> Result<ExprId, EvalError> {
+        match src {
+            ScalarSrc::Sgpr(reg) => {
+                let registers = &self.waves[wave].registers;
+                registers.read_f32_sgpr(&mut self.arena, reg)
+            }
+            ScalarSrc::Const(bits) => {
+                f32_from_bits(&mut self.arena, bits).ok_or(EvalError::InvalidFloatConstant(bits))
+            }
         }
     }
 
@@ -404,6 +451,67 @@ mod tests {
             (Ok(0), Ok(false)),
         ];
         assert_eq!(results, expected);
+    }
+
+    #[test]
+    fn scales_a_float_reciprocal_into_a_word() {
+        // The estimate an unsigned division by 3 starts from: 0x4f7ffffe is 4294966784.0.
+        let lines = [
+            "s_cmp_ge_u32 1, 2",
+            "s_cvt_f32_u32 s3, 3",
+            "v_s_rcp_f32 s3, s3",
+            "s_mul_f32 s3, s3, 0x4f7ffffe",
+            "s_cvt_u32_f32 s3, s3",
+            "s_cvt_u32_f32 s4, 0x4f800000",
+            "s_cvt_u32_f32 s5, 0xbf800000",
+        ];
+        let kernel = lower(&COPY.replace("v_lshlrev_b32_e32 v0, 2, v0", &lines.join("\n\t")));
+        let kernarg = kernarg();
+        let mut interp = interpreter(&kernel, &LAUNCH, &kernarg);
+        for instruction in &kernel.instructions.as_slice()[1..=lines.len()] {
+            interp.execute_scalar(WAVE, instruction).unwrap();
+        }
+        let registers = &interp.waves[WAVE].registers;
+        let word = |reg| registers.read_sgpr_word(&interp.arena, Sgpr(reg));
+
+        // 4294966784 / 3 is 1431655594.67, which the conversion truncates; 2^32 and -1 lie
+        // outside the u32 range.
+        assert_eq!(word(3), Ok(1_431_655_594));
+        assert_eq!((word(4), word(5)), (Ok(u32::MAX), Ok(0)));
+        // No float operation wrote the SCC the comparison cleared.
+        assert_eq!(registers.read_scc(), Ok(false));
+    }
+
+    #[test]
+    fn rejects_scalar_floats_it_cannot_evaluate() {
+        let kernarg = kernarg();
+        let run = |lines: &[&str]| {
+            let kernel = lower(&COPY.replace("v_lshlrev_b32_e32 v0, 2, v0", &lines.join("\n\t")));
+            let mut interp = interpreter(&kernel, &LAUNCH, &kernarg);
+            kernel.instructions.as_slice()[1..=lines.len()]
+                .iter()
+                .try_for_each(|instruction| interp.execute_scalar(WAVE, instruction))
+        };
+
+        // A register that holds a float has no word for an integer operation.
+        let float_as_word = run(&["s_cvt_f32_u32 s3, 3", "s_abs_i32 s4, s3"]);
+        assert_eq!(float_as_word, Err(EvalError::SymbolicSgpr(Sgpr(3))));
+        // The reciprocal of zero has no value to convert; the error names its register.
+        let zero = [
+            "s_cvt_f32_u32 s3, 0",
+            "v_s_rcp_f32 s3, s3",
+            "s_cvt_u32_f32 s4, s3",
+        ];
+        assert_eq!(run(&zero), Err(EvalError::SymbolicSgpr(Sgpr(3))));
+
+        // 0x7fc00000 encodes a NaN.
+        let nan = run(&["s_abs_i32 s2, 0x7fc00000", "v_s_rcp_f32 s3, s2"]);
+        assert_eq!(nan, Err(EvalError::InvalidFloatSgpr(Sgpr(2))));
+        let nan_constant = run(&["s_cvt_f32_u32 s3, 3", "s_mul_f32 s3, s3, 0x7fc00000"]);
+        assert_eq!(
+            nan_constant,
+            Err(EvalError::InvalidFloatConstant(0x7fc0_0000))
+        );
     }
 
     #[test]

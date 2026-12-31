@@ -112,6 +112,23 @@ fn lower_instruction(instruction: &Instruction) -> Result<LoweredInstr, &'static
         ("s_bfe_u32", operands) => lower_scalar_op32(ir::ScalarOp32::BfeU32, operands),
         ("s_cselect_b32", operands) => lower_scalar_op32(ir::ScalarOp32::CSelectB32, operands),
         ("s_abs_i32", [dst, src]) => lower_scalar_unary32(ir::ScalarUnaryOp32::AbsI32, dst, src),
+        ("s_cvt_f32_u32", [dst, src]) => {
+            lower_scalar_unary_f32(ir::ScalarUnaryOpF32::CvtF32U32, dst, src)
+        }
+        ("s_cvt_u32_f32", [dst, src]) => {
+            lower_scalar_unary_f32(ir::ScalarUnaryOpF32::CvtU32F32, dst, src)
+        }
+        ("v_s_rcp_f32", [dst, src]) => {
+            lower_scalar_unary_f32(ir::ScalarUnaryOpF32::RcpF32, dst, src)
+        }
+        ("s_mul_f32", [dst, src0, src1]) => {
+            let (src0, src1) = scalar_sources(src0, src1)?;
+            Ok(ScalarMulF32 {
+                dst: sgpr(dst).ok_or("expected one destination SGPR")?,
+                src0,
+                src1,
+            })
+        }
         ("s_cmp_ge_u32", operands) => lower_scalar_cmp(ir::ScalarCmpOp::GeU32, operands),
         ("v_and_b32_e32", operands) => lower_bin_op(ir::BinOp::And32, operands),
         ("v_or_b32_e32", operands) => lower_bin_op(ir::BinOp::Or32, operands),
@@ -137,7 +154,8 @@ fn lower_instruction(instruction: &Instruction) -> Result<LoweredInstr, &'static
         }),
         ("s_endpgm", []) => Ok(EndPgm),
         (
-            "s_load_b128" | "s_abs_i32" | "global_load_b32" | "global_store_b32" | "s_wait_loadcnt"
+            "s_load_b128" | "s_abs_i32" | "s_cvt_f32_u32" | "s_cvt_u32_f32" | "v_s_rcp_f32"
+            | "s_mul_f32" | "global_load_b32" | "global_store_b32" | "s_wait_loadcnt"
             | "s_wait_kmcnt" | "s_endpgm",
             _,
         ) => Err("unsupported operand count"),
@@ -181,6 +199,18 @@ fn lower_scalar_unary32(
     src: &Operand,
 ) -> Result<LoweredInstr, &'static str> {
     Ok(LoweredInstr::ScalarUnary32 {
+        op,
+        dst: sgpr(dst).ok_or("expected one destination SGPR")?,
+        src: scalar_source(src).ok_or("expected an SGPR or a 32-bit constant source")?,
+    })
+}
+
+fn lower_scalar_unary_f32(
+    op: ir::ScalarUnaryOpF32,
+    dst: &Operand,
+    src: &Operand,
+) -> Result<LoweredInstr, &'static str> {
+    Ok(LoweredInstr::ScalarUnaryF32 {
         op,
         dst: sgpr(dst).ok_or("expected one destination SGPR")?,
         src: scalar_source(src).ok_or("expected an SGPR or a 32-bit constant source")?,
@@ -518,6 +548,34 @@ mod tests {
         let two_sources = instruction_error(&with("s_abs_i32 s9, s15, s14"));
         let count = "unsupported operand count";
         assert_eq!(two_sources, (1, "s_abs_i32".into(), count));
+    }
+
+    #[test]
+    fn lowers_the_scalar_float_operations() {
+        let with = |line: &str| COPY.replace("v_lshlrev_b32_e32 v0, 2, v0", line);
+        let lowered = |line: &str| lower(&with(line)).unwrap().instructions.as_slice()[1].clone();
+        let unary = |op, src| ScalarUnaryF32 {
+            op,
+            dst: Sgpr(3),
+            src: ScalarSrc::Sgpr(Sgpr(src)),
+        };
+
+        let to_float = unary(ir::ScalarUnaryOpF32::CvtF32U32, 2);
+        assert_eq!(lowered("s_cvt_f32_u32 s3, s2"), to_float);
+        let reciprocal = unary(ir::ScalarUnaryOpF32::RcpF32, 3);
+        assert_eq!(lowered("v_s_rcp_f32 s3, s3"), reciprocal);
+        let to_word = unary(ir::ScalarUnaryOpF32::CvtU32F32, 3);
+        assert_eq!(lowered("s_cvt_u32_f32 s3, s3"), to_word);
+
+        let product = ScalarMulF32 {
+            dst: Sgpr(3),
+            src0: ScalarSrc::Sgpr(Sgpr(3)),
+            src1: ScalarSrc::Const(0x4f7f_fffe),
+        };
+        assert_eq!(lowered("s_mul_f32 s3, s3, 0x4f7ffffe"), product);
+        let one_source = instruction_error(&with("s_mul_f32 s3, s3"));
+        let count = "unsupported operand count";
+        assert_eq!(one_source, (1, "s_mul_f32".into(), count));
     }
 
     #[test]
