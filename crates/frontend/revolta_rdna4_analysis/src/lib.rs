@@ -6,9 +6,10 @@ mod analysis;
 mod error;
 mod eval;
 mod ir;
+mod launch;
 mod lower;
 
-pub use analysis::{AnalysisError, AnalysisResult, analyze};
+pub use analysis::{AnalysisError, AnalysisResult, Rdna4AnalysisConfig, analyze};
 pub use eval::{ArrayDef, ArrayKind, EvalError, Terminal, WaveId, WorkgroupLaunch};
 pub use ir::{
     BinOp, GlobalAddress, GlobalLoadDst, GlobalStoreSrc, InstrId, LoweredInstr, LoweredKernel,

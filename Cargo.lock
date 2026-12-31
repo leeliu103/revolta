@@ -614,7 +614,10 @@ name = "revolta_rdna4_analysis"
 version = "0.1.0"
 dependencies = [
  "id_collections",
+ "revolta_common",
  "revolta_expr",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
