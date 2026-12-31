@@ -1,0 +1,33 @@
+//! The value of a 32-bit word as registers and memory hold it.
+
+use revolta_expr::arithmetic::encoding::{self, FloatFormat};
+use revolta_expr::symbolic_full::{ExprArena, ExprId};
+
+/// A word holds one value, which every instruction reads, or two f16 halves, each a real,
+/// which only instructions that read f16 halves accept; memory keeps either form.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Word {
+    Value(ExprId),
+    F16 { low: ExprId, high: ExprId },
+}
+
+impl Word {
+    /// The word's two f16 halves, low first: a pair's reals, or the values a concrete word's
+    /// halves encode; `None` for a symbolic value, whose bits are unknown, or a NaN half.
+    pub fn f16_halves(self, arena: &mut ExprArena) -> Option<[ExprId; 2]> {
+        match self {
+            Word::F16 { low, high } => Some([low, high]),
+            Word::Value(value) => {
+                let bits = u32::try_from(arena.as_int_const(value)?).ok()?;
+                let low = f16_from_bits(arena, bits as u16)?;
+                let high = f16_from_bits(arena, (bits >> 16) as u16)?;
+                Some([low, high])
+            }
+        }
+    }
+}
+
+/// The real an f16 bit pattern encodes; `None` for a NaN.
+pub(crate) fn f16_from_bits(arena: &mut ExprArena, bits: u16) -> Option<ExprId> {
+    encoding::constant(arena, FloatFormat::F16, u64::from(bits))
+}

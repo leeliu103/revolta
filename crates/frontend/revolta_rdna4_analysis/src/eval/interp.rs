@@ -224,7 +224,7 @@ impl<'a> Interpreter<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::eval::ArrayKind;
+    use crate::eval::{ArrayKind, Element};
     use crate::frontend::parse::parse_kernel;
     use crate::ir::{Sgpr, Vgpr};
     use crate::lower::lower_kernel;
@@ -249,11 +249,20 @@ mod tests {
             base,
             len,
             kind,
+            element: Element::Word,
         };
         [
             array("in", 0x2000, ArrayKind::Input),
             array("out", 0x3000, ArrayKind::Output),
         ]
+    }
+
+    /// `arrays` of f16 elements.
+    fn f16_arrays(len: u64) -> [ArrayDef; 2] {
+        arrays(len).map(|array| ArrayDef {
+            element: Element::F16,
+            ..array
+        })
     }
 
     fn lower(source: &str) -> LoweredKernel {
@@ -288,8 +297,13 @@ mod tests {
 
     /// Run the kernel on arrays of `len` elements: how it ended, and the elements of `out`.
     fn run_kernel(source: &str, len: u64) -> (Terminal, Vec<(u64, String)>) {
+        run_on(source, &arrays(len))
+    }
+
+    /// Run the kernel on `arrays`: how it ended, and the elements of the first output.
+    fn run_on(source: &str, arrays: &[ArrayDef]) -> (Terminal, Vec<(u64, String)>) {
         let kernel = lower(source);
-        let mut interp = interpreter(&kernel, &arrays(len));
+        let mut interp = interpreter(&kernel, arrays);
         let terminal = interp.run(&kernel);
 
         let outputs = interp.global.outputs(&interp.arena);
@@ -305,6 +319,30 @@ mod tests {
 
         assert_eq!(terminal, Terminal::Completed);
         assert_eq!(elements, expected);
+    }
+
+    #[test]
+    fn copies_an_f16_array_two_elements_to_a_word() {
+        let f16 = f16_arrays(128);
+        let (terminal, elements) = run_on(COPY, &f16);
+        let expected: Vec<_> = (0..128).map(|i| (i, format!("in[{i}]"))).collect();
+
+        assert_eq!(terminal, Terminal::Completed);
+        assert_eq!(elements, expected);
+
+        // An instruction that reads a whole word does not read two halves.
+        let store = "global_store_b32 v0, v1, s[2:3]";
+        let whole = COPY.replace(store, "v_or_b32_e32 v1, v1, v1");
+        let halves = EvalError::F16Halves {
+            lane: 0,
+            reg: Vgpr(1),
+        };
+        let aborted = Terminal::Aborted {
+            wave: WaveId(0),
+            pc: InstrId(5),
+            error: halves,
+        };
+        assert_eq!(run_on(&whole, &f16).0, aborted);
     }
 
     #[test]

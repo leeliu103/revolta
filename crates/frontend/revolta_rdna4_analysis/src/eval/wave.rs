@@ -11,6 +11,7 @@ use crate::ir::{GlobalAddress, InstrId, Sgpr, Vgpr, Vop3Src};
 
 use super::EvalError;
 use super::global::GlobalMemory;
+use super::word::Word;
 
 /// The lanes of a wave: gfx1201 compute kernels run 32-lane waves (`wavefront_size32`).
 pub(crate) const LANES: usize = 32;
@@ -60,10 +61,10 @@ impl WaveState {
 /// A register's value; a pending value is a load's result, which the wave may neither read nor
 /// overwrite before a wait completes the load.
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum RegValue {
+enum RegValue<T = ExprId> {
     Uninitialized,
-    Ready(ExprId),
-    Pending(ExprId),
+    Ready(T),
+    Pending(T),
 }
 
 /// A wave's registers: one value per SGPR, and one per VGPR in each lane.
@@ -76,7 +77,7 @@ pub(crate) struct WaveRegisters {
 
 #[derive(Debug, Clone)]
 struct LaneRegisters {
-    values: [RegValue; 256],
+    values: [RegValue<Word>; 256],
 }
 
 impl Default for WaveRegisters {
@@ -201,8 +202,16 @@ impl WaveRegisters {
     /// Read a lane's vector register, rejecting an unwritten register or a pending load's
     /// destination.
     pub fn read_vgpr(&self, lane: usize, reg: Vgpr) -> Result<ExprId, EvalError> {
+        match self.read_vgpr_word(lane, reg)? {
+            Word::Value(value) => Ok(value),
+            Word::F16 { .. } => Err(EvalError::F16Halves { lane, reg }),
+        }
+    }
+
+    /// Read a lane's vector register as a word in either form, as stores do.
+    pub(super) fn read_vgpr_word(&self, lane: usize, reg: Vgpr) -> Result<Word, EvalError> {
         match self.vector[lane].values[usize::from(reg.0)] {
-            RegValue::Ready(value) => Ok(value),
+            RegValue::Ready(word) => Ok(word),
             RegValue::Pending(_) => Err(EvalError::PendingVgpr { lane, reg }),
             RegValue::Uninitialized => Err(EvalError::UninitializedVgpr { lane, reg }),
         }
@@ -256,7 +265,7 @@ impl WaveRegisters {
     /// Write a vector register in one lane unless a load is still writing to the register.
     pub fn write_vgpr(&mut self, lane: usize, reg: Vgpr, value: ExprId) -> Result<(), EvalError> {
         self.check_vector_destination(lane, reg)?;
-        self.vector[lane].values[usize::from(reg.0)] = RegValue::Ready(value);
+        self.vector[lane].values[usize::from(reg.0)] = RegValue::Ready(Word::Value(value));
         Ok(())
     }
 
@@ -285,7 +294,7 @@ impl WaveRegisters {
         &mut self,
         lane: usize,
         dst: &[Vgpr],
-        values: &[ExprId],
+        values: &[Word],
     ) -> Result<(), EvalError> {
         // Check every destination before changing any register.
         for &reg in dst {
@@ -322,7 +331,7 @@ impl WaveRegisters {
         let start = self.global_address(arena, lane, address)?;
         for (i, &reg) in (0u64..).zip(src) {
             let word_address = start.checked_add(4 * i).ok_or(EvalError::AddressOverflow)?;
-            global.store_dword(word_address, self.read_vgpr(lane, reg)?, arena)?;
+            global.store_dword(word_address, self.read_vgpr_word(lane, reg)?, arena)?;
         }
         Ok(())
     }
@@ -390,5 +399,22 @@ mod tests {
 
         registers.finish_scalar_load(&[reg]);
         assert_eq!(registers.read_sgpr(reg), Ok(loaded));
+    }
+
+    #[test]
+    fn a_register_of_two_f16_halves_is_read_only_as_a_word() {
+        let mut arena = ExprArena::new();
+        let name = arena.intern_string("a");
+        let [low, high] = [0, 1].map(|index| arena.input_element(name, index));
+        let (lane, reg) = (3, Vgpr(1));
+        let pair = Word::F16 { low, high };
+
+        let mut registers = WaveRegisters::default();
+        registers.start_vector_load(lane, &[reg], &[pair]).unwrap();
+        registers.finish_vector_load(&[reg]);
+
+        assert_eq!(registers.read_vgpr_word(lane, reg), Ok(pair));
+        let halves = EvalError::F16Halves { lane, reg };
+        assert_eq!(registers.read_vgpr(lane, reg), Err(halves));
     }
 }

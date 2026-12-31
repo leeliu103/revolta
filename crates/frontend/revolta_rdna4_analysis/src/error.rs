@@ -11,6 +11,7 @@ pub enum EvalError {
     UninitializedScc,
     SymbolicWord { lane: usize },
     SymbolicSgpr(Sgpr),
+    F16Halves { lane: usize, reg: Vgpr },
     InvalidFloatSgpr(Sgpr),
     InvalidFloatConstant(u32),
     PendingSgpr(Sgpr),
@@ -22,6 +23,7 @@ pub enum EvalError {
     GlobalRead { address: u64 },
     GlobalWrite { address: u64 },
     InvalidFloatOutput { address: u64 },
+    InvalidF16Output { address: u64 },
     UnsupportedInstruction,
     MissingEndPgm,
     Launch { message: String },
@@ -49,6 +51,11 @@ impl fmt::Display for EvalError {
                     reg.0
                 )
             }
+            Self::F16Halves { lane, reg } => write!(
+                f,
+                "v{} in lane {lane} holds two f16 halves, which this instruction does not read",
+                reg.0
+            ),
             Self::InvalidFloatSgpr(reg) => {
                 write!(
                     f,
@@ -106,6 +113,10 @@ impl fmt::Display for EvalError {
                     "f32 output at {address:#x} must not be a NaN or wider than 32 bits"
                 )
             }
+            Self::InvalidF16Output { address } => write!(
+                f,
+                "the word stored to the f16 output at {address:#x} is not two f16 values"
+            ),
             Self::UnsupportedInstruction => write!(f, "unsupported instruction"),
             Self::MissingEndPgm => {
                 write!(

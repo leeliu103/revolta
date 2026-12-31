@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use revolta_expr::SymbolicOutputs;
 use revolta_graph::{GraphConclusion, check_graph};
 use revolta_rdna4_analysis::frontend::parse::parse_kernel;
-use revolta_rdna4_analysis::{ArrayDef, ArrayKind, Terminal, WorkgroupLaunch, analyze};
+use revolta_rdna4_analysis::{ArrayDef, ArrayKind, Element, Terminal, WorkgroupLaunch, analyze};
 
 const KERNARG_ADDRESS: u64 = 0x1000;
 pub const WORKITEMS: u32 = 64;
@@ -20,6 +20,7 @@ pub fn array(name: &str, base: u64, kind: ArrayKind) -> ArrayDef {
         base,
         len: u64::from(WORKITEMS),
         kind,
+        element: Element::Word,
     }
 }
 

@@ -9,15 +9,34 @@ use revolta_expr::symbolic_full::{ExprArena, ExprId, StringId};
 use super::EvalError;
 use super::scalar::KernargBuffer;
 use super::wave::as_f32;
+use super::word::Word;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ArrayKind {
     Input,
-    /// Each stored word is interpreted as an f32.
     Output,
 }
 
-/// An array of 32-bit words in global memory: element `i` is at `base + 4 * i`. An input
+/// How an array's bytes hold its elements.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Element {
+    /// A 32-bit word per element, read and written whole; an output reads a stored word as an
+    /// f32.
+    Word,
+    /// An f16 real per two bytes, two to a word, the lower address in the low half.
+    F16,
+}
+
+impl Element {
+    fn bytes(self) -> u64 {
+        match self {
+            Element::Word => 4,
+            Element::F16 => 2,
+        }
+    }
+}
+
+/// An array in global memory: element `i` is at `base + i * element bytes`. An input
 /// element's value is the symbol for element `i` of `name`; output elements start unwritten,
 /// and the kernel cannot load them.
 #[derive(Debug, Clone)]
@@ -26,6 +45,7 @@ pub struct ArrayDef {
     pub base: u64,
     pub len: u64,
     pub kind: ArrayKind,
+    pub element: Element,
 }
 
 /// An array whose name is interned in the interpreter's arena.
@@ -35,14 +55,28 @@ struct Region {
     base: u64,
     len: u64,
     kind: ArrayKind,
+    element: Element,
 }
 
 impl Region {
+    /// The index of the first element of the word at `address`, if the word lies in the array.
+    /// An f16 word may start at any element: RDNA 4 accesses a word at an unaligned address.
+    fn element_at(&self, address: u64) -> Option<u64> {
+        let offset = address.checked_sub(self.base)?;
+        if !offset.is_multiple_of(self.element.bytes()) {
+            return None;
+        }
+        let index = offset / self.element.bytes();
+        let elements_per_word = 4 / self.element.bytes();
+        (index + elements_per_word <= self.len).then_some(index)
+    }
+
     /// The index of the element that starts at `address`, if there is one.
     fn index_of_element(&self, address: u64) -> Option<u64> {
         let offset = address.checked_sub(self.base)?;
-        let index = offset / 4;
-        (offset.is_multiple_of(4) && index < self.len).then_some(index)
+        let bytes = self.element.bytes();
+        let index = offset / bytes;
+        (offset.is_multiple_of(bytes) && index < self.len).then_some(index)
     }
 }
 
@@ -78,6 +112,7 @@ impl GlobalMemory {
                 base: array.base,
                 len: array.len,
                 kind: array.kind,
+                element: array.element,
             });
         }
         Ok(Self {
@@ -86,36 +121,58 @@ impl GlobalMemory {
         })
     }
 
-    /// The input word at `address`: its element's symbol.
-    pub fn load_dword(&self, address: u64, arena: &mut ExprArena) -> Result<ExprId, EvalError> {
+    /// The input word at `address`: its element's symbol, or the two symbols of an f16 array.
+    pub fn load_dword(&self, address: u64, arena: &mut ExprArena) -> Result<Word, EvalError> {
         for region in &self.regions {
-            let Some(index) = region.index_of_element(address) else {
+            let Some(index) = region.element_at(address) else {
                 continue;
             };
             if region.kind == ArrayKind::Input {
-                return Ok(arena.input_element(region.name, index));
+                return Ok(match region.element {
+                    Element::Word => Word::Value(arena.input_element(region.name, index)),
+                    Element::F16 => Word::F16 {
+                        low: arena.input_element(region.name, index),
+                        high: arena.input_element(region.name, index + 1),
+                    },
+                });
             }
         }
         Err(EvalError::GlobalRead { address })
     }
 
-    /// Interpret a stored word as an f32 and record its mathematical value. Output elements
-    /// cannot be loaded; a later store replaces them.
+    /// Interpret a stored word according to the output's elements and record their
+    /// mathematical values. Output elements cannot be loaded; a later store replaces them.
     pub fn store_dword(
         &mut self,
         address: u64,
-        value: ExprId,
+        word: Word,
         arena: &mut ExprArena,
     ) -> Result<(), EvalError> {
-        self.regions
+        let element = self
+            .regions
             .iter()
             .filter(|region| region.kind == ArrayKind::Output)
-            .find_map(|region| region.index_of_element(address))
+            .find_map(|region| region.element_at(address).map(|_| region.element))
             .ok_or(EvalError::GlobalWrite { address })?;
 
         // Decode float constants without changing real expressions.
-        let value = as_f32(arena, value).ok_or(EvalError::InvalidFloatOutput { address })?;
-        self.written.insert(address, value);
+        let elements = match (element, word) {
+            (Element::F16, word) => {
+                let [low, high] = word
+                    .f16_halves(arena)
+                    .ok_or(EvalError::InvalidF16Output { address })?;
+                vec![(address, low), (address + 2, high)]
+            }
+            (Element::Word, Word::F16 { .. }) => {
+                return Err(EvalError::InvalidFloatOutput { address });
+            }
+            (Element::Word, Word::Value(value)) => {
+                let value =
+                    as_f32(arena, value).ok_or(EvalError::InvalidFloatOutput { address })?;
+                vec![(address, value)]
+            }
+        };
+        self.written.extend(elements);
         Ok(())
     }
 
@@ -182,7 +239,7 @@ fn array_range(array: &ArrayDef) -> Result<ByteRange, EvalError> {
     if !array.base.is_multiple_of(4) {
         return Err(launch_error(format!("{label} must start 4-byte aligned")));
     }
-    let end = match array.len.checked_mul(4) {
+    let end = match array.len.checked_mul(array.element.bytes()) {
         Some(size) => array.base.checked_add(size),
         None => None,
     };
@@ -236,6 +293,14 @@ mod tests {
             base,
             len: 64,
             kind,
+            element: Element::Word,
+        }
+    }
+
+    fn f16(name: &str, base: u64, kind: ArrayKind) -> ArrayDef {
+        ArrayDef {
+            element: Element::F16,
+            ..array(name, base, kind)
         }
     }
 
@@ -248,7 +313,9 @@ mod tests {
         ];
         let global = GlobalMemory::new(&arrays, &KERNARG, &mut arena).unwrap();
 
-        let element = global.load_dword(0x2014, &mut arena).unwrap();
+        let Ok(Word::Value(element)) = global.load_dword(0x2014, &mut arena) else {
+            panic!("a word array's word is one value");
+        };
         assert_eq!(arena.display_expr(element), "in[5]");
 
         // An address inside an element, one past the array, and an output element.
@@ -271,7 +338,7 @@ mod tests {
 
         // A symbolic word is a real; a concrete word is the float its bits encode.
         let element = global.load_dword(0x2014, &mut arena).unwrap();
-        let one = arena.int(0x3f80_0000);
+        let one = Word::Value(arena.int(0x3f80_0000));
         global.store_dword(0x3008, element, &mut arena).unwrap();
         global.store_dword(0x3004, one, &mut arena).unwrap();
 
@@ -295,7 +362,7 @@ mod tests {
             array("out", 0x3000, ArrayKind::Output),
         ];
         let mut global = GlobalMemory::new(&arrays, &KERNARG, &mut arena).unwrap();
-        let [one, nan] = [0x3f80_0000, 0x7fc0_0000].map(|bits| arena.int(bits));
+        let [one, nan] = [0x3f80_0000, 0x7fc0_0000].map(|bits| Word::Value(arena.int(bits)));
 
         // An input element, an address inside an element, and one past the array.
         for address in [0x2000, 0x3002, 0x3100] {
@@ -307,6 +374,63 @@ mod tests {
         assert_eq!(
             global.store_dword(0x3000, nan, &mut arena),
             Err(EvalError::InvalidFloatOutput { address: 0x3000 })
+        );
+    }
+
+    #[test]
+    fn an_f16_array_holds_two_elements_to_a_word() {
+        let mut arena = ExprArena::new();
+        let arrays = [
+            f16("in", 0x2000, ArrayKind::Input),
+            f16("out", 0x3000, ArrayKind::Output),
+            array("words", 0x4000, ArrayKind::Input),
+            array("reals", 0x5000, ArrayKind::Output),
+        ];
+        let mut global = GlobalMemory::new(&arrays, &KERNARG, &mut arena).unwrap();
+
+        // A word starts at any element, which is its low half.
+        let pair = global.load_dword(0x2004, &mut arena).unwrap();
+        let unaligned = global.load_dword(0x2006, &mut arena).unwrap();
+        let halves = |word: Word, arena: &mut ExprArena| {
+            word.f16_halves(arena)
+                .map(|halves| halves.map(|half| arena.display_expr(half)))
+        };
+        let named = |low: &str, high: &str| Some([low.to_owned(), high.to_owned()]);
+        assert_eq!(halves(pair, &mut arena), named("in[2]", "in[3]"));
+        assert_eq!(halves(unaligned, &mut arena), named("in[3]", "in[4]"));
+        // A byte inside an element, and the last of the 64 elements, start no word.
+        for address in [0x2005, 0x207e] {
+            assert_eq!(
+                global.load_dword(address, &mut arena),
+                Err(EvalError::GlobalRead { address })
+            );
+        }
+
+        // A stored pair writes two elements; a concrete word's halves are the f16 values 1
+        // and 2 of its bits.
+        let constant = Word::Value(arena.int(0x4000_3c00));
+        global.store_dword(0x3004, pair, &mut arena).unwrap();
+        global.store_dword(0x300a, constant, &mut arena).unwrap();
+        let outputs = global.outputs(&arena);
+        let elements = outputs[0].1.iter();
+        let printed: Vec<_> = elements
+            .map(|&(index, value)| (index, arena.display_expr(value)))
+            .collect();
+        let expected = [(2, "in[2]"), (3, "in[3]"), (5, "1"), (6, "2")];
+        assert_eq!(
+            printed,
+            expected.map(|(index, value)| (index, value.to_owned()))
+        );
+
+        // A symbolic value has no known halves, and two halves are no f32.
+        let symbol = global.load_dword(0x4000, &mut arena).unwrap();
+        assert_eq!(
+            global.store_dword(0x3010, symbol, &mut arena),
+            Err(EvalError::InvalidF16Output { address: 0x3010 })
+        );
+        assert_eq!(
+            global.store_dword(0x5000, pair, &mut arena),
+            Err(EvalError::InvalidFloatOutput { address: 0x5000 })
         );
     }
 

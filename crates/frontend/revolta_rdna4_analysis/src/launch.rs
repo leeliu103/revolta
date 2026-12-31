@@ -25,7 +25,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value};
 
 use crate::analysis::Rdna4AnalysisConfig;
-use crate::eval::{ArrayDef, ArrayKind, WorkgroupLaunch};
+use crate::eval::{ArrayDef, ArrayKind, Element, WorkgroupLaunch};
 
 /// Where the kernel argument buffer sits: below the first array a launch file lays out.
 const KERNARG_ADDRESS: u64 = 0x1000;
@@ -106,6 +106,7 @@ fn array(array: PlacedArray) -> Result<ArrayDef, String> {
         base: array.base,
         len: array.len,
         kind,
+        element: Element::Word,
     })
 }
 
