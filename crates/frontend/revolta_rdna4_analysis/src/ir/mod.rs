@@ -148,11 +148,54 @@ impl GlobalStoreSrc {
     }
 }
 
+/// The VGPRs a buffer load writes, one per 32 bits: a tuple of four.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BufferLoadDst {
+    B128([Vgpr; 4]),
+}
+
+impl BufferLoadDst {
+    pub fn regs(&self) -> &[Vgpr] {
+        match self {
+            Self::B128(regs) => regs,
+        }
+    }
+}
+
 /// A global instruction's address in each lane: an SGPR-pair base plus a 32-bit VGPR offset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GlobalAddress {
     pub vaddr: Vgpr,
     pub saddr: [Sgpr; 2],
+}
+
+/// A raw buffer instruction's address in each lane: the byte offset in the lane's VGPR plus
+/// the instruction's immediate byte offset, within the buffer the four-SGPR resource
+/// describes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BufferAddress {
+    pub vgpr_offset: Vgpr,
+    pub rsrc: [Sgpr; 4],
+    pub imm_offset: BufferImmOffset,
+}
+
+/// A buffer instruction's unsigned 23-bit immediate byte offset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BufferImmOffset(u32);
+
+impl BufferImmOffset {
+    pub const ZERO: Self = Self(0);
+
+    pub fn new(bytes: i64) -> Option<Self> {
+        u32::try_from(bytes)
+            .ok()
+            .filter(|bytes| *bytes <= 0x7f_ffff)
+            .map(Self)
+    }
+
+    pub fn bytes(self) -> u64 {
+        u64::from(self.0)
+    }
 }
 
 /// A VOP2 operation of two sources, which reads its operands as words. Shifts use the count's
@@ -254,6 +297,11 @@ pub enum LoweredInstr {
         src: GlobalStoreSrc,
         address: GlobalAddress,
     },
+    /// Words out of the buffer's range read as zero.
+    BufferLoad {
+        dst: BufferLoadDst,
+        address: BufferAddress,
+    },
     /// An omitted counter is unconstrained, not an implicit wait for zero.
     WaitCnt {
         loadcnt: Option<u8>,
@@ -280,6 +328,7 @@ impl LoweredInstr {
             Self::BinOp { .. } => "vector op",
             Self::TernaryOp { .. } => "vector op (3 sources)",
             Self::GlobalLoad { .. } => "global_load",
+            Self::BufferLoad { .. } => "buffer_load",
             Self::GlobalStore { .. } => "global_store",
             Self::WaitCnt { .. } => "s_wait",
             Self::Nop => "s_nop",
