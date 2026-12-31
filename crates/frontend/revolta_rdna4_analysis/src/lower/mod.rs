@@ -171,6 +171,7 @@ fn lower_instruction(
         ("v_xor_b32_e32", operands) => lower_bin_op(ir::BinOp::Xor32, operands),
         ("v_lshlrev_b32_e32", operands) => lower_bin_op(ir::BinOp::LShlRev32, operands),
         ("v_lshrrev_b32_e32", operands) => lower_bin_op(ir::BinOp::LShrRev32, operands),
+        ("v_add_nc_u32_e32", operands) => lower_bin_op(ir::BinOp::AddU32, operands),
         ("v_mov_b32_e32", operands) => lower_unary_op(ir::UnaryOp::Mov32, operands),
         ("v_lshl_or_b32", operands) => lower_ternary_op(ir::TernaryOp::LShlOr32, operands),
         ("v_and_or_b32", operands) => lower_ternary_op(ir::TernaryOp::AndOr32, operands),
@@ -793,6 +794,20 @@ mod tests {
             instruction_error(&with("global_load_b32 v1, v0", "global_load_b32 v1")),
             (3, "global_load_b32".into(), "unsupported operand count")
         );
+    }
+
+    #[test]
+    fn lowers_a_vector_add() {
+        let with = |line: &str| COPY.replace("v_lshlrev_b32_e32 v0, 2, v0", line);
+
+        let kernel = lower(&with("v_add_nc_u32_e32 v128, 0x10, v161")).unwrap();
+        let add = BinOp {
+            op: ir::BinOp::AddU32,
+            dst: Vgpr(128),
+            src0: Vop3Src::Inline(0x10),
+            src1: Vop3Src::Vgpr(Vgpr(161)),
+        };
+        assert_eq!(kernel.instructions.as_slice()[1], add);
     }
 
     #[test]
