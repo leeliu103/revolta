@@ -24,7 +24,9 @@ pub enum EvalError {
     UninitializedScc,
     SymbolicWord { lane: usize },
     SymbolicSgpr(Sgpr),
+    InvalidFloatVgpr { lane: usize, reg: Vgpr },
     F16Halves { lane: usize, reg: Vgpr },
+    NotF16 { lane: usize, reg: Vgpr },
     InvalidFloatSgpr(Sgpr),
     InvalidFloatConstant(u32),
     LdsAccess { address: u64, size: u32 },
@@ -69,9 +71,21 @@ impl fmt::Display for EvalError {
                     reg.0
                 )
             }
+            Self::InvalidFloatVgpr { lane, reg } => {
+                write!(
+                    f,
+                    "f32 operand v{} in lane {lane} must not be a NaN or wider than 32 bits",
+                    reg.0
+                )
+            }
             Self::F16Halves { lane, reg } => write!(
                 f,
                 "v{} in lane {lane} holds two f16 halves, which this instruction does not read",
+                reg.0
+            ),
+            Self::NotF16 { lane, reg } => write!(
+                f,
+                "v{} in lane {lane} must hold two f16 halves, not a symbolic word or a NaN",
                 reg.0
             ),
             Self::InvalidFloatSgpr(reg) => {

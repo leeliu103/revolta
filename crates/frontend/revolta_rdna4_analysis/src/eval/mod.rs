@@ -11,6 +11,7 @@ mod lds;
 mod record;
 mod scalar;
 mod wave;
+mod wmma;
 mod word;
 
 pub use crate::error::{BarrierMisuse, EvalError};

@@ -16,6 +16,7 @@ use super::lds::Lds;
 use super::record::BarrierRecord;
 use super::scalar::KernargBuffer;
 use super::wave::{LANES, Status, WaveId, WaveState};
+use super::wmma::execute_wmma_16x16x16_f16;
 
 /// The selected workgroup's symbolic state: one `WaveState` per wave, holding registers whose
 /// values are expressions of `arena`, plus the execution's event graph.
@@ -150,6 +151,7 @@ impl<'a> Interpreter<'a> {
             | LoweredInstr::UnaryOp { .. }
             | LoweredInstr::TernaryOp { .. }
             | LoweredInstr::Dual { .. }
+            | LoweredInstr::Wmma16x16x16F16 { .. }
             | LoweredInstr::GlobalLoad { .. }
             | LoweredInstr::GlobalStore { .. }
             | LoweredInstr::BufferLoad { .. } => self.execute_value(wave, instruction)?,
@@ -162,6 +164,19 @@ impl<'a> Interpreter<'a> {
     fn execute_value(&mut self, wave: WaveId, instruction: &LoweredInstr) -> Result<(), EvalError> {
         match instruction {
             LoweredInstr::ScalarLoad { .. } => self.execute_scalar(wave, instruction),
+            LoweredInstr::Wmma16x16x16F16 {
+                dst,
+                src_a,
+                src_b,
+                src_c,
+            } => execute_wmma_16x16x16_f16(
+                &mut self.arena,
+                &mut self.waves[wave].registers,
+                *dst,
+                *src_a,
+                *src_b,
+                *src_c,
+            ),
             LoweredInstr::BinOp { .. }
             | LoweredInstr::UnaryOp { .. }
             | LoweredInstr::TernaryOp { .. }

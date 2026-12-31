@@ -163,6 +163,17 @@ fn lower_instruction(instruction: &Instruction) -> Result<LoweredInstr, &'static
         ("v_lshl_or_b32", operands) => lower_ternary_op(ir::TernaryOp::LShlOr32, operands),
         ("v_and_or_b32", operands) => lower_ternary_op(ir::TernaryOp::AndOr32, operands),
         ("v_bfe_i32", operands) => lower_ternary_op(ir::TernaryOp::BfeI32, operands),
+        ("v_wmma_f32_16x16x16_f16", [dst, src_a, src_b, src_c]) => {
+            let dst = vgprs(dst).ok_or("expected an eight-VGPR destination")?;
+            let src_a = vgprs(src_a).ok_or("expected a four-VGPR A source")?;
+            let src_b = vgprs(src_b).ok_or("expected a four-VGPR B source")?;
+            Ok(Wmma16x16x16F16 {
+                dst,
+                src_a: wmma_src(dst, src_a)?,
+                src_b: wmma_src(dst, src_b)?,
+                src_c: wmma_src_c(dst, src_c)?,
+            })
+        }
         ("global_load_b32", [dst, vaddr, saddr]) => Ok(GlobalLoad {
             dst: GlobalLoadDst::B32(vgpr(dst).ok_or("expected one destination VGPR")?),
             address: global_address(vaddr, saddr)?,
@@ -215,11 +226,28 @@ fn lower_instruction(instruction: &Instruction) -> Result<LoweredInstr, &'static
         ("s_delay_alu" | "s_wait_alu", []) => Ok(Nop),
         ("s_endpgm", []) => Ok(EndPgm),
         (
-            "s_load_b64" | "s_load_b128" | "s_mov_b32" | "s_abs_i32" | "s_cvt_f32_u32"
-            | "s_cvt_u32_f32" | "v_s_rcp_f32" | "s_mul_f32" | "s_add_nc_u64" | "global_load_b32"
-            | "global_store_b32" | "buffer_load_b128" | "ds_store_b128" | "ds_load_b128"
-            | "s_wait_loadcnt" | "s_wait_dscnt" | "s_wait_kmcnt" | "s_barrier_signal"
-            | "s_barrier_wait" | "s_clause" | "s_endpgm",
+            "s_load_b64"
+            | "s_load_b128"
+            | "s_mov_b32"
+            | "s_abs_i32"
+            | "s_cvt_f32_u32"
+            | "s_cvt_u32_f32"
+            | "v_s_rcp_f32"
+            | "s_mul_f32"
+            | "s_add_nc_u64"
+            | "global_load_b32"
+            | "global_store_b32"
+            | "buffer_load_b128"
+            | "v_wmma_f32_16x16x16_f16"
+            | "ds_store_b128"
+            | "ds_load_b128"
+            | "s_wait_loadcnt"
+            | "s_wait_dscnt"
+            | "s_wait_kmcnt"
+            | "s_barrier_signal"
+            | "s_barrier_wait"
+            | "s_clause"
+            | "s_endpgm",
             _,
         ) => Err("unsupported operand count"),
         _ => Err(UNKNOWN_OPCODE),
@@ -549,6 +577,25 @@ fn vgpr(operand: &Operand) -> Option<Vgpr> {
     }
 }
 
+/// A matrix multiply's result is early-clobbered (LLVM's `WMMAInstGFX12`), so an A or B source
+/// must not overlap it.
+fn wmma_src(dst: [Vgpr; 8], src: [Vgpr; 4]) -> Result<[Vgpr; 4], &'static str> {
+    if src.iter().any(|reg| dst.contains(reg)) {
+        return Err("expected A and B sources that do not overlap the destination");
+    }
+    Ok(src)
+}
+
+/// The accumulator of an early-clobbered result must be the destination itself or not overlap
+/// it.
+fn wmma_src_c(dst: [Vgpr; 8], operand: &Operand) -> Result<[Vgpr; 8], &'static str> {
+    let src: [Vgpr; 8] = vgprs(operand).ok_or("expected an eight-VGPR accumulator")?;
+    if src != dst && src.iter().any(|reg| dst.contains(reg)) {
+        return Err("expected the accumulator to be the destination or not overlap it");
+    }
+    Ok(src)
+}
+
 /// The registers of an `N`-VGPR operand. gfx1201 lets a VGPR tuple start at any register.
 fn vgprs<const N: usize>(operand: &Operand) -> Option<[Vgpr; N]> {
     let Operand::Reg {
@@ -842,6 +889,36 @@ mod tests {
             instruction_error(&dual("v_dual_mov_b32 v1, 0 :: v_lshlrev_b32_e32 v0, 2, v0")),
             (1, "v_dual_mov_b32".into(), "unsupported instruction")
         );
+    }
+
+    #[test]
+    fn lowers_a_matrix_multiply() {
+        let with = |line: &str| COPY.replace("v_lshlrev_b32_e32 v0, 2, v0", line);
+        let multiply = |operands: &str| with(&format!("v_wmma_f32_16x16x16_f16 {operands}"));
+        let kernel = lower(&multiply("v[8:15], v[134:137], v[128:131], v[8:15]")).unwrap();
+        let expected = Wmma16x16x16F16 {
+            dst: [8, 9, 10, 11, 12, 13, 14, 15].map(Vgpr),
+            src_a: [134, 135, 136, 137].map(Vgpr),
+            src_b: [128, 129, 130, 131].map(Vgpr),
+            src_c: [8, 9, 10, 11, 12, 13, 14, 15].map(Vgpr),
+        };
+        assert_eq!(kernel.instructions.as_slice()[1], expected);
+
+        // The result may lie apart from the accumulator, but not overlap it in part or a source.
+        let error = |operands: &str| instruction_error(&multiply(operands)).2;
+        assert!(lower(&multiply("v[16:23], v[134:137], v[128:131], v[8:15]")).is_ok());
+        let accumulator = "expected the accumulator to be the destination or not overlap it";
+        assert_eq!(
+            error("v[12:19], v[134:137], v[128:131], v[8:15]"),
+            accumulator
+        );
+        let sources = "expected A and B sources that do not overlap the destination";
+        assert_eq!(error("v[8:15], v[12:15], v[128:131], v[8:15]"), sources);
+        assert_eq!(error("v[8:15], v[134:137], v[5:8], v[8:15]"), sources);
+
+        // The assembler also takes a constant accumulator.
+        let constant = "expected an eight-VGPR accumulator";
+        assert_eq!(error("v[8:15], v[134:137], v[128:131], 0"), constant);
     }
 
     #[test]

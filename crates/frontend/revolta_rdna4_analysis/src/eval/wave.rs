@@ -234,6 +234,30 @@ impl WaveRegisters {
         }
     }
 
+    /// `lane`'s `reg` as two f16 halves, low first.
+    pub(super) fn read_f16_halves(
+        &self,
+        arena: &mut ExprArena,
+        lane: usize,
+        reg: Vgpr,
+    ) -> Result<[ExprId; 2], EvalError> {
+        let word = self.read_vgpr_word(lane, reg)?;
+        word.f16_halves(arena)
+            .ok_or(EvalError::NotF16 { lane, reg })
+    }
+
+    /// `lane`'s `reg` as an f32 operand: a concrete word is the float its bits encode, and a
+    /// symbolic value is a real, as floats are exact reals in Revolta.
+    pub fn read_f32(
+        &self,
+        arena: &mut ExprArena,
+        lane: usize,
+        reg: Vgpr,
+    ) -> Result<ExprId, EvalError> {
+        let value = self.read_vgpr(lane, reg)?;
+        as_f32(arena, value).ok_or(EvalError::InvalidFloatVgpr { lane, reg })
+    }
+
     /// `reg` as an f32 operand: a concrete word is the float its bits encode.
     pub fn read_f32_sgpr(&self, arena: &mut ExprArena, reg: Sgpr) -> Result<ExprId, EvalError> {
         let value = self.read_sgpr(reg)?;

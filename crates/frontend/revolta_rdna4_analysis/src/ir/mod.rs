@@ -360,6 +360,14 @@ pub enum LoweredInstr {
     Dual {
         halves: [DualHalf; 2],
     },
+    /// `v_wmma_f32_16x16x16_f16`: `dst = src_a * src_b + src_c` over the 16x16 matrices that a
+    /// wave's lanes hold together, f16 `src_a` and `src_b` and f32 `src_c` and `dst`.
+    Wmma16x16x16F16 {
+        dst: [Vgpr; 8],
+        src_a: [Vgpr; 4],
+        src_b: [Vgpr; 4],
+        src_c: [Vgpr; 8],
+    },
     GlobalLoad {
         dst: GlobalLoadDst,
         address: GlobalAddress,
@@ -418,6 +426,7 @@ impl LoweredInstr {
             Self::UnaryOp { .. } => "vector op (1 source)",
             Self::TernaryOp { .. } => "vector op (3 sources)",
             Self::Dual { .. } => "vector op (dual)",
+            Self::Wmma16x16x16F16 { .. } => "v_wmma_f32_16x16x16_f16",
             Self::GlobalLoad { .. } => "global_load",
             Self::BufferLoad { .. } => "buffer_load",
             Self::GlobalStore { .. } => "global_store",
