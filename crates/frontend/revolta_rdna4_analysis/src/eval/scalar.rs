@@ -113,6 +113,12 @@ impl Interpreter<'_> {
                 let value = self.arena.mul(F32, a, b);
                 self.waves[wave].registers.write_sgpr(*dst, value)
             }
+            LoweredInstr::AddScalar64 { dst, src0, src1 } => {
+                let a = self.read_scalar64(wave, *src0)?;
+                let b = self.read_scalar64(wave, *src1)?;
+                let registers = &mut self.waves[wave].registers;
+                registers.write_sgpr_pair(&mut self.arena, *dst, a.wrapping_add(b))
+            }
             LoweredInstr::ShiftScalar64 {
                 op,
                 dst,
@@ -548,6 +554,34 @@ mod tests {
             nan_constant,
             Err(EvalError::InvalidFloatConstant(0x7fc0_0000))
         );
+    }
+
+    #[test]
+    fn a_64_bit_add_carries_into_the_high_word_and_keeps_scc() {
+        // s[2:3] holds 2^33 - 1 and s[4:5] holds 1.
+        let lines = [
+            "s_mov_b32 s2, -1",
+            "s_mov_b32 s3, 1",
+            "s_mov_b32 s4, 1",
+            "s_mov_b32 s5, 0",
+            "s_cmp_ge_u32 2, 1",
+            "s_add_nc_u64 s[6:7], s[2:3], s[4:5]",
+            "s_add_nc_u64 s[8:9], s[2:3], 0x100",
+        ];
+        let kernel = lower(&COPY.replace("v_lshlrev_b32_e32 v0, 2, v0", &lines.join("\n\t")));
+        let kernarg = kernarg();
+        let mut interp = interpreter(&kernel, &LAUNCH, &kernarg);
+        for instruction in &kernel.instructions.as_slice()[1..=lines.len()] {
+            interp.execute_scalar(WAVE, instruction).unwrap();
+        }
+        let registers = &interp.waves[WAVE].registers;
+        let word = |reg| registers.read_sgpr_word(&interp.arena, Sgpr(reg));
+
+        // The low word's carry reaches the high word.
+        assert_eq!([6, 7].map(word), [Ok(0), Ok(2)]);
+        assert_eq!([8, 9].map(word), [Ok(0xff), Ok(2)]);
+        // The add has no carry out: SCC stays as the comparison set it.
+        assert_eq!(registers.read_scc(), Ok(true));
     }
 
     #[test]

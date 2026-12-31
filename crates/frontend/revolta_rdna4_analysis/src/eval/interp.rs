@@ -107,6 +107,7 @@ impl<'a> Interpreter<'a> {
             | LoweredInstr::ScalarUnary32 { .. }
             | LoweredInstr::ScalarUnaryF32 { .. }
             | LoweredInstr::ScalarMulF32 { .. }
+            | LoweredInstr::AddScalar64 { .. }
             | LoweredInstr::ShiftScalar64 { .. }
             | LoweredInstr::ScalarCmp { .. }
             | LoweredInstr::WaitCnt { .. }
@@ -146,6 +147,7 @@ impl<'a> Interpreter<'a> {
             | LoweredInstr::ScalarUnary32 { .. }
             | LoweredInstr::ScalarUnaryF32 { .. }
             | LoweredInstr::ScalarMulF32 { .. }
+            | LoweredInstr::AddScalar64 { .. }
             | LoweredInstr::ShiftScalar64 { .. }
             | LoweredInstr::ScalarCmp { .. }
             | LoweredInstr::WaitCnt { .. }

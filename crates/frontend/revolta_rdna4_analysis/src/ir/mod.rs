@@ -215,6 +215,12 @@ pub enum LoweredInstr {
         src0: ScalarSrc,
         src1: ScalarSrc,
     },
+    /// `dst = src0 + src1` over 64-bit words, wrapping; SCC is unchanged.
+    AddScalar64 {
+        dst: [Sgpr; 2],
+        src0: ScalarSrc64,
+        src1: ScalarSrc64,
+    },
     /// `dst = src op shift`; SCC is whether the result is nonzero.
     ShiftScalar64 {
         op: ScalarShift64,
@@ -268,6 +274,7 @@ impl LoweredInstr {
             Self::ScalarUnary32 { .. } => "scalar op (1 source)",
             Self::ScalarUnaryF32 { .. } => "scalar float op (1 source)",
             Self::ScalarMulF32 { .. } => "s_mul_f32",
+            Self::AddScalar64 { .. } => "s_add_nc_u64",
             Self::ShiftScalar64 { .. } => "scalar shift (64-bit)",
             Self::ScalarCmp { .. } => "s_cmp",
             Self::BinOp { .. } => "vector op",

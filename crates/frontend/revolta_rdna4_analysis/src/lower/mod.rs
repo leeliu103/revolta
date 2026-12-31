@@ -140,6 +140,14 @@ fn lower_instruction(instruction: &Instruction) -> Result<LoweredInstr, &'static
                 src1,
             })
         }
+        ("s_add_nc_u64", [dst, src0, src1]) => {
+            let (src0, src1) = scalar_sources64(src0, src1)?;
+            Ok(AddScalar64 {
+                dst: sgprs(dst).ok_or("expected an aligned SGPR destination pair")?,
+                src0,
+                src1,
+            })
+        }
         ("s_lshl_b64", operands) => lower_scalar_shift64(ir::ScalarShift64::LShlB64, operands),
         ("s_cmp_ge_u32", operands) => lower_scalar_cmp(ir::ScalarCmpOp::GeU32, operands),
         ("v_and_b32_e32", operands) => lower_bin_op(ir::BinOp::And32, operands),
@@ -173,7 +181,7 @@ fn lower_instruction(instruction: &Instruction) -> Result<LoweredInstr, &'static
         ("s_endpgm", []) => Ok(EndPgm),
         (
             "s_load_b64" | "s_load_b128" | "s_mov_b32" | "s_abs_i32" | "s_cvt_f32_u32"
-            | "s_cvt_u32_f32" | "v_s_rcp_f32" | "s_mul_f32" | "global_load_b32"
+            | "s_cvt_u32_f32" | "v_s_rcp_f32" | "s_mul_f32" | "s_add_nc_u64" | "global_load_b32"
             | "global_store_b32" | "s_wait_loadcnt" | "s_wait_kmcnt" | "s_endpgm",
             _,
         ) => Err("unsupported operand count"),
@@ -302,6 +310,19 @@ fn scalar_source64(operand: &Operand) -> Result<ScalarSrc64, &'static str> {
 /// Whether a 64-bit source is a constant that only a literal can encode.
 fn is_literal64(src: ScalarSrc64) -> bool {
     matches!(src, ScalarSrc64::Const(bits) if !(-16..=64).contains(&(bits as i64)))
+}
+
+/// A SOP2 or SOPC encoding holds at most one 32-bit literal.
+fn scalar_sources64(
+    src0: &Operand,
+    src1: &Operand,
+) -> Result<(ScalarSrc64, ScalarSrc64), &'static str> {
+    let src0 = scalar_source64(src0)?;
+    let src1 = scalar_source64(src1)?;
+    if is_literal64(src0) && is_literal64(src1) && src0 != src1 {
+        return Err("expected at most one 32-bit literal");
+    }
+    Ok((src0, src1))
 }
 
 /// A 64-bit source and a 32-bit count or index, which share the one 32-bit literal.
@@ -691,6 +712,34 @@ mod tests {
         let one_source = instruction_error(&with("s_mul_f32 s3, s3"));
         let count = "unsupported operand count";
         assert_eq!(one_source, (1, "s_mul_f32".into(), count));
+    }
+
+    #[test]
+    fn lowers_a_64_bit_add() {
+        let with = |line: &str| COPY.replace("v_lshlrev_b32_e32 v0, 2, v0", line);
+        let lowered = |line: &str| lower(&with(line)).unwrap().instructions.as_slice()[1].clone();
+        let pair = |first| [Sgpr(first), Sgpr(first + 1)];
+
+        let registers = AddScalar64 {
+            dst: pair(6),
+            src0: ScalarSrc64::Sgprs(pair(6)),
+            src1: ScalarSrc64::Sgprs(pair(0)),
+        };
+        assert_eq!(lowered("s_add_nc_u64 s[6:7], s[6:7], s[0:1]"), registers);
+        let literal = AddScalar64 {
+            dst: pair(16),
+            src0: ScalarSrc64::Sgprs(pair(6)),
+            src1: ScalarSrc64::Const(0x80),
+        };
+        assert_eq!(lowered("s_add_nc_u64 s[16:17], s[6:7], 0x80"), literal);
+
+        // Only a constant that extends alike by zeros or by its sign is accepted.
+        let wide = instruction_error(&with("s_add_nc_u64 s[6:7], s[6:7], 0x80000000"));
+        let source = "expected an SGPR pair or a constant with a defined 64-bit extension";
+        assert_eq!(wide, (1, "s_add_nc_u64".into(), source));
+        let literals = instruction_error(&with("s_add_nc_u64 s[6:7], 0x80, 0x100"));
+        let reason = "expected at most one 32-bit literal";
+        assert_eq!(literals, (1, "s_add_nc_u64".into(), reason));
     }
 
     #[test]
