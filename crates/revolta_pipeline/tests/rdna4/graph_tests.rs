@@ -7,10 +7,11 @@
 
 use crate::common;
 
+use revolta_graph::AccessMode::{Read, Write};
 use revolta_graph::{ConflictKind, GraphConclusion, Space};
 use revolta_rdna4_analysis::Terminal;
 
-use common::rdna4::{Rdna4Checked, rdna4_fixture, run_copy};
+use common::rdna4::{Rdna4Checked, gemm_fp16_without, rdna4_fixture, run_copy, run_gemm_fp16};
 
 /// Run the copy kernel on 1024 bytes of LDS with `lines` in front of its store, `v2` holding
 /// the offset of the lane's 16 bytes and `v3` that of its lane in the other wave.
@@ -155,4 +156,41 @@ fn a_store_races_every_other_store_to_its_word() {
     assert_eq!(stores(&[other, store]), [(0, 1), (1, 1)]);
 
     assert_eq!(stores(&[store, store]), [(0, 0), (1, 1)]);
+}
+
+// Test that the GEMM races once a wave signals a barrier with its LDS stores still in flight:
+// without the s_wait_dscnt of either exchange, a store races another wave's load of its word
+// behind that barrier.
+#[test]
+fn gemm_fp16_stores_in_flight_at_a_barrier_race_other_waves_loads() {
+    for exchange in 0..2 {
+        let run = run_gemm_fp16(&gemm_fp16_without(exchange, "s_wait_dscnt 0x0"));
+        let graph = &run.analysis.graph;
+        let pairs = run.report.conflicts.violations();
+
+        let store_races_a_load = pairs.iter().any(|c| {
+            let (earlier, later) = (common::side(graph, c.earlier), common::side(graph, c.later));
+            c.kind == ConflictKind::WriteRead
+                && c.location.space() == Space::Shared
+                && (earlier.mode, earlier.op) == (Write, Some("ds"))
+                && (later.mode, later.op) == (Read, Some("ds"))
+        });
+        assert!(
+            store_races_a_load,
+            "exchange {exchange}: expected an LDS store racing a load among {} conflicts",
+            pairs.len()
+        );
+        assert!(
+            pairs
+                .iter()
+                .all(|c| common::side(graph, c.earlier).thread
+                    != common::side(graph, c.later).thread),
+            "exchange {exchange}: a wave's DS instructions run in issue order"
+        );
+        assert_eq!(
+            run.report.conclusion(),
+            GraphConclusion::Rejected,
+            "exchange {exchange}"
+        );
+    }
 }

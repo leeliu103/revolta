@@ -272,3 +272,23 @@ pub fn run_gemm_fp16(source: &str) -> Rdna4Checked {
         &arrays,
     )
 }
+
+/// The last LDS store of each of the f16 GEMM's two barrier exchanges. Behind it the wave waits
+/// for its stores (`s_wait_dscnt 0x0`), signals the barrier and waits for the other waves.
+const GEMM_FP16_LAST_STORES: [&str; 2] = [
+    "ds_store_b128 v175, v[144:147] offset:1536",
+    "ds_store_b128 v175, v[234:237] offset:17920",
+];
+
+/// The f16 GEMM's text without the instruction `line` of its barrier exchange `exchange`.
+pub fn gemm_fp16_without(exchange: usize, line: &str) -> String {
+    let source = rdna4_fixture!("success/gemm_fp16");
+    let store = GEMM_FP16_LAST_STORES[exchange];
+    let as_built =
+        format!("\t{store}\n\ts_wait_dscnt 0x0\n\ts_barrier_signal -1\n\ts_barrier_wait -1\n");
+    let changed = as_built.replace(&format!("\t{line}\n"), "");
+
+    assert_eq!(source.matches(&as_built).count(), 1, "exchange {exchange}");
+    assert_ne!(changed, as_built, "exchange {exchange} has no {line}");
+    source.replace(&as_built, &changed)
+}
