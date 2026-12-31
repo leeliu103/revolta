@@ -103,6 +103,7 @@ fn lower_instruction(instruction: &Instruction) -> Result<LoweredInstr, &'static
         ("s_sub_co_i32", operands) => lower_scalar_op32(ir::ScalarOp32::SubI32, operands),
         ("s_mul_i32", operands) => lower_scalar_op32(ir::ScalarOp32::MulI32, operands),
         ("s_mul_hi_u32", operands) => lower_scalar_op32(ir::ScalarOp32::MulHiU32, operands),
+        ("s_min_i32", operands) => lower_scalar_op32(ir::ScalarOp32::MinI32, operands),
         ("s_and_b32", operands) => lower_scalar_op32(ir::ScalarOp32::AndB32, operands),
         ("s_xor_b32", operands) => lower_scalar_op32(ir::ScalarOp32::XorB32, operands),
         ("s_lshl_b32", operands) => lower_scalar_op32(ir::ScalarOp32::LShlB32, operands),
@@ -110,6 +111,7 @@ fn lower_instruction(instruction: &Instruction) -> Result<LoweredInstr, &'static
         ("s_ashr_i32", operands) => lower_scalar_op32(ir::ScalarOp32::AShrI32, operands),
         ("s_bfe_u32", operands) => lower_scalar_op32(ir::ScalarOp32::BfeU32, operands),
         ("s_cselect_b32", operands) => lower_scalar_op32(ir::ScalarOp32::CSelectB32, operands),
+        ("s_abs_i32", [dst, src]) => lower_scalar_unary32(ir::ScalarUnaryOp32::AbsI32, dst, src),
         ("s_cmp_ge_u32", operands) => lower_scalar_cmp(ir::ScalarCmpOp::GeU32, operands),
         ("v_and_b32_e32", operands) => lower_bin_op(ir::BinOp::And32, operands),
         ("v_or_b32_e32", operands) => lower_bin_op(ir::BinOp::Or32, operands),
@@ -135,7 +137,7 @@ fn lower_instruction(instruction: &Instruction) -> Result<LoweredInstr, &'static
         }),
         ("s_endpgm", []) => Ok(EndPgm),
         (
-            "s_load_b128" | "global_load_b32" | "global_store_b32" | "s_wait_loadcnt"
+            "s_load_b128" | "s_abs_i32" | "global_load_b32" | "global_store_b32" | "s_wait_loadcnt"
             | "s_wait_kmcnt" | "s_endpgm",
             _,
         ) => Err("unsupported operand count"),
@@ -170,6 +172,18 @@ fn lower_scalar_op32(
         dst: sgpr(dst).ok_or("expected one destination SGPR")?,
         src0,
         src1,
+    })
+}
+
+fn lower_scalar_unary32(
+    op: ir::ScalarUnaryOp32,
+    dst: &Operand,
+    src: &Operand,
+) -> Result<LoweredInstr, &'static str> {
+    Ok(LoweredInstr::ScalarUnary32 {
+        op,
+        dst: sgpr(dst).ok_or("expected one destination SGPR")?,
+        src: scalar_source(src).ok_or("expected an SGPR or a 32-bit constant source")?,
     })
 }
 
@@ -480,6 +494,30 @@ mod tests {
         assert_eq!(op("s_sub_co_i32 s2, 1, s12"), ir::ScalarOp32::SubI32);
         assert_eq!(op("s_mul_i32 s8, s8, s3"), ir::ScalarOp32::MulI32);
         assert_eq!(op("s_mul_hi_u32 s8, s3, s8"), ir::ScalarOp32::MulHiU32);
+    }
+
+    #[test]
+    fn lowers_a_signed_minimum_and_an_absolute_value() {
+        let with = |line: &str| COPY.replace("v_lshlrev_b32_e32 v0, 2, v0", line);
+        let lowered = |line: &str| lower(&with(line)).unwrap().instructions.as_slice()[1].clone();
+
+        let minimum = ScalarOp32 {
+            op: ir::ScalarOp32::MinI32,
+            dst: Sgpr(14),
+            src0: ScalarSrc::Sgpr(Sgpr(2)),
+            src1: ScalarSrc::Const(8),
+        };
+        assert_eq!(lowered("s_min_i32 s14, s2, 8"), minimum);
+
+        let absolute = ScalarUnary32 {
+            op: ir::ScalarUnaryOp32::AbsI32,
+            dst: Sgpr(9),
+            src: ScalarSrc::Sgpr(Sgpr(15)),
+        };
+        assert_eq!(lowered("s_abs_i32 s9, s15"), absolute);
+        let two_sources = instruction_error(&with("s_abs_i32 s9, s15, s14"));
+        let count = "unsupported operand count";
+        assert_eq!(two_sources, (1, "s_abs_i32".into(), count));
     }
 
     #[test]

@@ -1,7 +1,9 @@
 //! Scalar instructions (memory, ALU operations, comparisons and waits) for a wave, as another
 //! `impl Interpreter`. The ALU operates on concrete words.
 
-use crate::ir::{LoweredInstr, ScalarCmpOp, ScalarLoadDst, ScalarOp32, ScalarSrc, Sgpr};
+use crate::ir::{
+    LoweredInstr, ScalarCmpOp, ScalarLoadDst, ScalarOp32, ScalarSrc, ScalarUnaryOp32, Sgpr,
+};
 
 use super::wave::{WaveId, WaveRegisters};
 use super::{EvalError, Interpreter};
@@ -59,6 +61,13 @@ impl Interpreter<'_> {
                 };
                 let b = self.read_scalar_word(wave, *src1)?;
                 let (value, scc) = scalar_op32(&self.waves[wave].registers, *op, a, b)?;
+                self.write_scalar_word(wave, *dst, value, scc)
+            }
+            LoweredInstr::ScalarUnary32 { op, dst, src } => {
+                let word = self.read_scalar_word(wave, *src)?;
+                let (value, scc) = match op {
+                    ScalarUnaryOp32::AbsI32 => ((word as i32).unsigned_abs(), Some(word != 0)),
+                };
                 self.write_scalar_word(wave, *dst, value, scc)
             }
             LoweredInstr::ScalarCmp { op, src0, src1 } => {
@@ -179,6 +188,10 @@ fn scalar_op32(
         }
         ScalarOp32::MulI32 => (a.wrapping_mul(b), None),
         ScalarOp32::MulHiU32 => (((u64::from(a) * u64::from(b)) >> 32) as u32, None),
+        ScalarOp32::MinI32 => {
+            let (a, b) = (a as i32, b as i32);
+            (a.min(b) as u32, Some(a < b))
+        }
         ScalarOp32::AndB32 => scc_if_nonzero(a & b),
         ScalarOp32::XorB32 => scc_if_nonzero(a ^ b),
         ScalarOp32::LShlB32 => scc_if_nonzero(a << (b & 31)),
@@ -348,6 +361,49 @@ mod tests {
         // A product leaves SCC unchanged; the high word of the unsigned 0xffff_ffff * 2 is 1.
         assert_eq!(compute(ScalarOp32::MulI32, 0x10003, -2), (-0x20006, None));
         assert_eq!(compute(ScalarOp32::MulHiU32, -1, 2), (1, None));
+    }
+
+    #[test]
+    fn takes_the_signed_minimum_of_two_words() {
+        let registers = WaveRegisters::default();
+        let minimum = |a: i32, b: i32| {
+            let (value, scc) =
+                scalar_op32(&registers, ScalarOp32::MinI32, a as u32, b as u32).unwrap();
+            (value as i32, scc)
+        };
+
+        // SCC is whether the first source is the smaller one: clear for equal sources.
+        assert_eq!(minimum(-1, 8), (-1, Some(true)));
+        assert_eq!(minimum(9, 8), (8, Some(false)));
+        assert_eq!(minimum(8, 8), (8, Some(false)));
+    }
+
+    #[test]
+    fn takes_the_absolute_value_of_a_signed_word() {
+        // The most negative word has no positive counterpart and stays as it is.
+        let lines = [
+            "s_abs_i32 s2, -5",
+            "s_abs_i32 s3, 0x80000000",
+            "s_abs_i32 s4, 0",
+        ];
+        let kernel = lower(&COPY.replace("v_lshlrev_b32_e32 v0, 2, v0", &lines.join("\n\t")));
+        let kernarg = kernarg();
+        let mut interp = interpreter(&kernel, &LAUNCH, &kernarg);
+        let mut results = Vec::new();
+        for (reg, instruction) in (2..).zip(&kernel.instructions.as_slice()[1..=lines.len()]) {
+            interp.execute_scalar(WAVE, instruction).unwrap();
+            let registers = &interp.waves[WAVE].registers;
+            let word = registers.read_sgpr_word(&interp.arena, Sgpr(reg));
+            results.push((word, registers.read_scc()));
+        }
+
+        // SCC is whether the result is nonzero.
+        let expected = [
+            (Ok(5), Ok(true)),
+            (Ok(0x8000_0000), Ok(true)),
+            (Ok(0), Ok(false)),
+        ];
+        assert_eq!(results, expected);
     }
 
     #[test]

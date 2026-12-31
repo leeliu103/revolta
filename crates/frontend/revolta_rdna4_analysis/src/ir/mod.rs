@@ -58,6 +58,8 @@ pub enum ScalarOp32 {
     MulI32,
     /// The high word of the unsigned product; SCC is unchanged.
     MulHiU32,
+    /// Signed minimum; SCC is whether src0 < src1.
+    MinI32,
     /// SCC is whether the result is nonzero, as for every op below.
     AndB32,
     XorB32,
@@ -71,6 +73,13 @@ pub enum ScalarOp32 {
     BfeU32,
     /// `SCC ? src0 : src1`; SCC is unchanged.
     CSelectB32,
+}
+
+/// A scalar operation of one 32-bit source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScalarUnaryOp32 {
+    /// `|src|`, signed; SCC is whether the result is nonzero.
+    AbsI32,
 }
 
 /// A scalar comparison of two words, which writes SCC.
@@ -146,6 +155,12 @@ pub enum LoweredInstr {
         src0: ScalarSrc,
         src1: ScalarSrc,
     },
+    /// `dst = op src`.
+    ScalarUnary32 {
+        op: ScalarUnaryOp32,
+        dst: Sgpr,
+        src: ScalarSrc,
+    },
     ScalarCmp {
         op: ScalarCmpOp,
         src0: ScalarSrc,
@@ -180,6 +195,7 @@ impl LoweredInstr {
         match self {
             Self::ScalarLoad { .. } => "s_load",
             Self::ScalarOp32 { .. } => "scalar op",
+            Self::ScalarUnary32 { .. } => "scalar op (1 source)",
             Self::ScalarCmp { .. } => "s_cmp",
             Self::BinOp { .. } => "vector op",
             Self::GlobalLoad { .. } => "global_load",
