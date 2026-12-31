@@ -137,6 +137,35 @@ impl EquivCheckReport {
     pub fn check_time(&self) -> Duration {
         self.check_iters[0]
     }
+
+    /// Fold in the report of a later comparison of other elements under the same options: the
+    /// counts and the times add up, each solve iteration with its own.
+    pub fn merge(&mut self, later: EquivCheckReport) {
+        let earlier = std::mem::replace(&mut self.outcome, EquivOutcome::Equivalent);
+        self.outcome = match (earlier, later.outcome) {
+            (EquivOutcome::Equivalent, outcome) | (outcome, EquivOutcome::Equivalent) => outcome,
+            (
+                EquivOutcome::NotEquivalent { mut mismatches },
+                EquivOutcome::NotEquivalent { mismatches: more },
+            ) => {
+                mismatches.extend(more);
+                EquivOutcome::NotEquivalent { mismatches }
+            }
+        };
+
+        self.elements_checked += later.elements_checked;
+        self.elements_solved += later.elements_solved;
+        self.elements_total += later.elements_total;
+        self.element_checks.extend(later.element_checks);
+
+        for (total, iteration) in self.check_iters.iter_mut().zip(later.check_iters) {
+            *total += iteration;
+        }
+        self.pair_time += later.pair_time;
+        self.group_time += later.group_time;
+        let oracle_times = self.verify_time.zip(later.verify_time);
+        self.verify_time = oracle_times.map(|(earlier, later)| earlier + later);
+    }
 }
 
 /// One array's paired footprint: its name and the common `(index,
@@ -504,6 +533,60 @@ mod tests {
                 .unwrap();
         assert!(matches!(report.outcome, EquivOutcome::Equivalent));
         assert!(report.verify_time.is_some());
+    }
+
+    /// `merge` adds a later comparison's counts and times to an earlier one's and keeps the
+    /// mismatches of both.
+    #[test]
+    fn merge_adds_up_two_comparisons() {
+        let options = EquivCheckOptions {
+            sample: 2,
+            verify_numeric: true,
+            iterations: NonZeroUsize::new(2).unwrap(),
+            ..EquivCheckOptions::default()
+        };
+        let compare = |reference: &[u64], optimized: SymbolicOutputs| {
+            let reference = output_with(&[("out", reference)]);
+            check_output_equivalence_with(&reference, &optimized, &names(&["out"]), &options)
+                .unwrap()
+        };
+        let reading_another_array = |index: u64| {
+            let mut outputs = output_with(&[("other", &[index])]);
+            outputs.outputs[0].0 = "out".to_string();
+            outputs
+        };
+
+        let mut merged = compare(&[0, 1, 2], output_with(&[("out", &[0, 1, 2])]));
+        let later = compare(&[3], output_with(&[("out", &[3])]));
+        let iteration_times: Vec<Duration> = (0..2)
+            .map(|iteration| merged.check_iters[iteration] + later.check_iters[iteration])
+            .collect();
+        let pair_and_group_times = (
+            merged.pair_time + later.pair_time,
+            merged.group_time + later.group_time,
+        );
+        let oracle_time = merged.verify_time.unwrap() + later.verify_time.unwrap();
+        merged.merge(later);
+
+        let counts = (
+            merged.elements_checked,
+            merged.elements_solved,
+            merged.elements_total,
+        );
+        assert_eq!(counts, (3, 2, 4));
+        assert_eq!(merged.check_iters, iteration_times);
+        assert_eq!((merged.pair_time, merged.group_time), pair_and_group_times);
+        assert_eq!(merged.verify_time, Some(oracle_time));
+        assert_eq!(merged.element_checks.len(), 2);
+        assert!(matches!(merged.outcome, EquivOutcome::Equivalent));
+
+        merged.merge(compare(&[5], reading_another_array(5)));
+        merged.merge(compare(&[6], reading_another_array(6)));
+        let EquivOutcome::NotEquivalent { mismatches } = merged.outcome else {
+            panic!("input-element reads of different arrays must differ");
+        };
+        let mismatched: Vec<u64> = mismatches.iter().map(|mismatch| mismatch.index).collect();
+        assert_eq!(mismatched, [5, 6]);
     }
 
     /// `sampled_elements` is the one definition of which elements get
