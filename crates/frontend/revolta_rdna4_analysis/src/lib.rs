@@ -3,8 +3,10 @@
 pub mod frontend;
 
 mod ir;
+mod lower;
 
 pub use ir::{
     BinOp, GlobalAddress, GlobalLoadDst, GlobalStoreSrc, InstrId, LoweredInstr, LoweredKernel,
     ScalarLoadDst, Sgpr, Vgpr, Vop3Src,
 };
+pub use lower::{LowerError, lower_kernel};
