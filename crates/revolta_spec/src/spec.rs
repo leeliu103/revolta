@@ -46,18 +46,21 @@ impl Shape {
             .fold(0u64, |flat, (&d, &i)| flat * d + i)
     }
 
+    /// The multi-dim index of a flat row-major element index below `size`.
+    fn unflatten(&self, mut flat: u64) -> Vec<u64> {
+        let mut idx = vec![0u64; self.0.len()];
+        for (slot, &d) in idx.iter_mut().zip(&self.0).rev() {
+            *slot = flat % d;
+            flat /= d;
+        }
+        idx
+    }
+
     /// Every multi-dim index in ascending flat order (so `unfold`'s
     /// per-array element list comes out sorted by index, matching
     /// `FullOutputs::outputs`'s contract).
     fn indices(&self) -> impl Iterator<Item = Vec<u64>> + '_ {
-        (0..self.size()).map(move |mut flat| {
-            let mut idx = vec![0u64; self.0.len()];
-            for (slot, &d) in idx.iter_mut().zip(&self.0).rev() {
-                *slot = flat % d;
-                flat /= d;
-            }
-            idx
-        })
+        (0..self.size()).map(move |flat| self.unflatten(flat))
     }
 }
 
@@ -479,6 +482,33 @@ impl From<NanError> for SpecError {
 /// share `InputElement` identity). `sample` keeps each array's first `sample` written elements
 /// (0 = all); sample the kernel's output identically so indices pair.
 pub fn unfold(specs: &[OutputSpec], env: &SpecEnv, sample: u64) -> Result<FullOutputs, SpecError> {
+    unfold_elements(specs, env, sample, |spec| spec.shape.indices())
+}
+
+/// `unfold` at only the elements `elements` lists for each array, as ascending flat indices:
+/// the spec is evaluated at no other. An index the spec leaves unwritten, or outside the array's
+/// shape, has no element.
+pub fn unfold_at(
+    specs: &[OutputSpec],
+    env: &SpecEnv,
+    elements: &[(String, Vec<u64>)],
+) -> Result<FullOutputs, SpecError> {
+    unfold_elements(specs, env, 0, |spec| {
+        let listed = elements.iter().find(|(array, _)| *array == spec.array);
+        let flats = listed.into_iter().flat_map(|(_, flats)| flats);
+        let in_shape = flats.filter(move |&&flat| flat < spec.shape.size());
+        in_shape.map(move |&flat| spec.shape.unflatten(flat))
+    })
+}
+
+/// Unfold each `OutputSpec` at the multi-dim indices `indices_of` gives for it, in their order,
+/// up to an array's first `sample` written elements (0 = all).
+fn unfold_elements<'a, I: Iterator<Item = Vec<u64>>>(
+    specs: &'a [OutputSpec],
+    env: &SpecEnv,
+    sample: u64,
+    indices_of: impl Fn(&'a OutputSpec) -> I,
+) -> Result<FullOutputs, SpecError> {
     let mut arena = ExprArena::new();
     let mut array_ids: HashMap<String, StringId> = HashMap::new();
     let mut memo: ReduceMemo = HashMap::new();
@@ -491,12 +521,13 @@ pub fn unfold(specs: &[OutputSpec], env: &SpecEnv, sample: u64) -> Result<FullOu
                 found: spec.vars.len(),
             });
         }
+        let indices = indices_of(spec);
         let limit = match sample {
             0 => spec.shape.size(),
             n => spec.shape.size().min(n),
         } as usize;
-        let mut elems = Vec::with_capacity(limit);
-        for idx in spec.shape.indices() {
+        let mut elems = Vec::with_capacity(limit.min(indices.size_hint().0));
+        for idx in indices {
             if sample > 0 && elems.len() >= limit {
                 break;
             }
@@ -1361,6 +1392,57 @@ mod tests {
             assert_eq!(indices(0), expected_full);
             assert_eq!(indices(1), expected_sample);
         }
+    }
+
+    // `unfold_at` gives the elements `unfold` gives at the listed indices, and none at an index
+    // the spec leaves unwritten or outside the shape.
+    #[test]
+    fn unfold_at_gives_the_listed_elements_of_unfold() {
+        let spec_text =
+            "dim N; array x[N]; array out[N]; out[i] = where(i == 0, unwritten, x[i] + x[0]);";
+        let dims = HashMap::from([("N".to_string(), 4)]);
+        let (env, specs) =
+            crate::instantiate(&crate::parse_spec(spec_text).unwrap(), &dims).unwrap();
+        let displayed = |output: FullOutputs| -> Vec<(u64, String)> {
+            let elements = output.outputs[0].1.iter();
+            elements
+                .map(|&(index, value)| (index, output.arena.display_expr(value)))
+                .collect()
+        };
+
+        let whole = displayed(unfold(&specs, &env, 0).unwrap());
+        let listed = [("out".to_string(), vec![0, 1, 3, 5])];
+        let chosen = displayed(unfold_at(&specs, &env, &listed).unwrap());
+        let of_whole = whole
+            .into_iter()
+            .filter(|(index, _)| [1, 3].contains(index));
+        assert_eq!(chosen, of_whole.collect::<Vec<_>>());
+
+        let unlisted = unfold_at(&specs, &env, &[("x".to_string(), vec![1])]).unwrap();
+        assert_eq!(unlisted.outputs, [("out".to_string(), vec![])]);
+    }
+
+    // `unfold_at` evaluates the spec at the listed elements only, `unfold` at every index: a
+    // `let` that reads out of bounds where the element is left unwritten fails `unfold` alone.
+    #[test]
+    fn unfold_at_evaluates_the_spec_at_the_listed_elements_only() {
+        let spec_text = "dim N; array x[N]; array out[N]; \
+                         out[i] = let(t, x[i - 1], where(i == 0, unwritten, t));";
+        let dims = HashMap::from([("N".to_string(), 4)]);
+        let (env, specs) =
+            crate::instantiate(&crate::parse_spec(spec_text).unwrap(), &dims).unwrap();
+        let out_of_bounds = |unfolded: Result<FullOutputs, SpecError>| {
+            matches!(unfolded, Err(SpecError::IndexOutOfBounds { .. }))
+        };
+
+        let written = footprint(&specs, &env).unwrap();
+        assert_eq!(written, [("out".to_string(), vec![1, 2, 3])]);
+        assert!(out_of_bounds(unfold(&specs, &env, 0)));
+        let at_written = unfold_at(&specs, &env, &written).unwrap();
+        assert_eq!(at_written.outputs[0].1.len(), 3);
+
+        let unwritten = [("out".to_string(), vec![0])];
+        assert!(out_of_bounds(unfold_at(&specs, &env, &unwritten)));
     }
 
     /// The number of input-element reads under `id`, counting shared nodes once per use.
