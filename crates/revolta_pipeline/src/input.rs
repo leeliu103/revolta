@@ -63,6 +63,7 @@ impl KernelInput {
         let isa = Isa::of_path(&self.kernel_path)
             .ok_or_else(|| PipelineError::NotAKernelFile(self.kernel_path.clone()))?;
         let source = read_file(&self.kernel_path)?;
+        let isa = isa.for_source(&source);
         let kernel_name = self.kernel_name.clone().or_else(|| launch.kernel.clone());
 
         Ok(LoadedKernel {

@@ -77,6 +77,14 @@ pub(crate) fn targets_gfx1201(target: &str) -> bool {
     )
 }
 
+/// Whether an assembly source declares gfx1201 as its `.amdgcn_target`.
+pub fn declares_gfx1201(source: &str) -> bool {
+    source
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix(".amdgcn_target"))
+        .any(|target| targets_gfx1201(target.trim().trim_matches('"')))
+}
+
 /// What lowering reports for an opcode it does not know.
 const UNKNOWN_OPCODE: &str = "unsupported instruction";
 
@@ -286,6 +294,8 @@ mod tests {
     #[test]
     fn rejects_other_targets() {
         let gfx950 = COPY.replace("gfx1201", "gfx950");
+        assert!(declares_gfx1201(COPY));
+        assert!(!declares_gfx1201(&gfx950));
 
         assert_eq!(
             lower(&gfx950).unwrap_err(),

@@ -15,4 +15,4 @@ pub use ir::{
     BinOp, GlobalAddress, GlobalLoadDst, GlobalStoreSrc, InstrId, LoweredInstr, LoweredKernel,
     ScalarLoadDst, Sgpr, Vgpr, Vop3Src,
 };
-pub use lower::{LowerError, lower_kernel};
+pub use lower::{LowerError, declares_gfx1201, lower_kernel};
