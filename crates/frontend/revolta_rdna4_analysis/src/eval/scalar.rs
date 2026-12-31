@@ -6,7 +6,7 @@ use super::wave::WaveId;
 use super::{EvalError, Interpreter};
 
 /// Read-only kernel argument bytes at a concrete device address.
-pub struct KernargBuffer<'a> {
+pub(super) struct KernargBuffer<'a> {
     pub address: u64,
     pub bytes: &'a [u8],
 }
@@ -35,7 +35,7 @@ impl KernargBuffer<'_> {
 
 impl Interpreter<'_> {
     /// Execute a scalar instruction once for `wave`. Instructions must have passed lowering.
-    pub fn execute_scalar(
+    pub(crate) fn execute_scalar(
         &mut self,
         wave: WaveId,
         instruction: &LoweredInstr,

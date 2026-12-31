@@ -15,7 +15,7 @@ use super::wave::{LANES, Status, WaveId, WaveState};
 
 /// The selected workgroup's symbolic state: one `WaveState` per wave, holding registers whose
 /// values are expressions of `arena`.
-pub struct Interpreter<'a> {
+pub(crate) struct Interpreter<'a> {
     pub(super) arena: ExprArena,
     pub(super) kernarg: KernargBuffer<'a>,
     pub(super) global: GlobalMemory,
@@ -38,7 +38,7 @@ pub enum Terminal {
 impl<'a> Interpreter<'a> {
     /// Launch the selected workgroup with `kernarg` as the argument buffer at
     /// `launch.kernarg_address` and `arrays` in global memory.
-    pub fn new(
+    pub(crate) fn new(
         kernel: &LoweredKernel,
         launch: &WorkgroupLaunch,
         kernarg: &'a [u8],
@@ -62,7 +62,7 @@ impl<'a> Interpreter<'a> {
 
     /// Run each ready wave until it exits; stop at the first instruction a wave cannot execute.
     /// `kernel` must be the kernel `new` launched.
-    pub fn run(&mut self, kernel: &LoweredKernel) -> Terminal {
+    pub(crate) fn run(&mut self, kernel: &LoweredKernel) -> Terminal {
         loop {
             if let Some(wave) = self.next_ready() {
                 let pc = self.waves[wave].pc;
@@ -107,11 +107,7 @@ impl<'a> Interpreter<'a> {
     }
 
     /// Execute the data effects of an instruction.
-    pub fn execute_value(
-        &mut self,
-        wave: WaveId,
-        instruction: &LoweredInstr,
-    ) -> Result<(), EvalError> {
+    fn execute_value(&mut self, wave: WaveId, instruction: &LoweredInstr) -> Result<(), EvalError> {
         match instruction {
             LoweredInstr::ScalarLoad { .. } => self.execute_scalar(wave, instruction),
             LoweredInstr::BinOp { .. }
@@ -135,7 +131,7 @@ impl<'a> Interpreter<'a> {
     }
 
     /// Execute one instruction for a lane of `wave` selected by the caller.
-    pub fn execute_lane(
+    pub(crate) fn execute_lane(
         &mut self,
         wave: WaveId,
         lane: usize,
@@ -167,7 +163,7 @@ impl<'a> Interpreter<'a> {
     }
 
     /// The output elements, together with the arena holding their expressions.
-    pub fn finish(self) -> FullOutputs {
+    pub(crate) fn finish(self) -> FullOutputs {
         self.global.into_outputs(self.arena)
     }
 
