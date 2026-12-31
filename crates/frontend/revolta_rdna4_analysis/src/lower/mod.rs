@@ -202,6 +202,9 @@ fn lower_instruction(instruction: &Instruction) -> Result<LoweredInstr, &'static
             immediate(length, 63).ok_or("expected a clause length from 0 to 63")?;
             Ok(Nop)
         }
+        ("s_barrier_signal", [Operand::Imm(-1)]) => Ok(BarrierSignal),
+        ("s_barrier_wait", [Operand::Imm(-1)]) => Ok(BarrierWait),
+        ("s_barrier_signal" | "s_barrier_wait", [_]) => Err("expected the workgroup barrier, -1"),
         // A delay hint names a dependency between ALU instructions and an ALU wait waits out a
         // hazard: neither changes modeled state.
         ("s_delay_alu" | "s_wait_alu", []) => Ok(Nop),
@@ -210,7 +213,8 @@ fn lower_instruction(instruction: &Instruction) -> Result<LoweredInstr, &'static
             "s_load_b64" | "s_load_b128" | "s_mov_b32" | "s_abs_i32" | "s_cvt_f32_u32"
             | "s_cvt_u32_f32" | "v_s_rcp_f32" | "s_mul_f32" | "s_add_nc_u64" | "global_load_b32"
             | "global_store_b32" | "buffer_load_b128" | "ds_store_b128" | "s_wait_loadcnt"
-            | "s_wait_dscnt" | "s_wait_kmcnt" | "s_clause" | "s_endpgm",
+            | "s_wait_dscnt" | "s_wait_kmcnt" | "s_barrier_signal" | "s_barrier_wait" | "s_clause"
+            | "s_endpgm",
             _,
         ) => Err("unsupported operand count"),
         _ => Err(UNKNOWN_OPCODE),
@@ -855,6 +859,27 @@ mod tests {
         let offset = "expected an unsigned 16-bit byte offset";
         let wide = "ds_store_b128 v175, v[132:135] offset:65536";
         assert_eq!(error(wide), offset);
+    }
+
+    #[test]
+    fn lowers_the_two_instructions_of_the_workgroup_barrier() {
+        let with = |lines: &str| COPY.replace("v_lshlrev_b32_e32 v0, 2, v0", lines);
+        let error = |lines: &str| instruction_error(&with(lines));
+
+        // The wave runs on between its signal and its wait.
+        let apart = "s_barrier_signal -1\n\ts_clause 0x0\n\ts_barrier_wait -1";
+        let kernel = lower(&with(apart)).unwrap();
+        let expected = [BarrierSignal, Nop, BarrierWait];
+        assert_eq!(kernel.instructions.as_slice()[1..4], expected);
+
+        // A named barrier, and gfx950's one-instruction barrier.
+        let named = "s_barrier_signal 1\n\ts_barrier_wait 1";
+        let workgroup = "expected the workgroup barrier, -1";
+        assert_eq!(error(named), (1, "s_barrier_signal".into(), workgroup));
+        assert_eq!(
+            error("s_barrier"),
+            (1, "s_barrier".into(), "unsupported instruction")
+        );
     }
 
     #[test]

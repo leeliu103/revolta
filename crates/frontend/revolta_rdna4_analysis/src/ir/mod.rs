@@ -371,6 +371,11 @@ pub enum LoweredInstr {
         dscnt: Option<u8>,
         kmcnt: Option<u8>,
     },
+    /// `s_barrier_signal -1`: the wave arrives at the workgroup barrier and runs on.
+    BarrierSignal,
+    /// `s_barrier_wait -1`: waits until every wave of the workgroup that has not exited signaled
+    /// the barrier since this wave's own signal.
+    BarrierWait,
     /// A hint to the hardware or a wait for a hazard, which execution does not model.
     Nop,
     EndPgm,
@@ -398,6 +403,8 @@ impl LoweredInstr {
             Self::GlobalStore { .. } => "global_store",
             Self::DsStore { .. } => "ds_store",
             Self::WaitCnt { .. } => "s_wait",
+            Self::BarrierSignal => "s_barrier_signal",
+            Self::BarrierWait => "s_barrier_wait",
             Self::Nop => "s_nop",
             Self::EndPgm => "s_endpgm",
         }

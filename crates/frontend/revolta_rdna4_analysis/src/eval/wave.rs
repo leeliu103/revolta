@@ -28,6 +28,11 @@ pub struct WaveId(pub u32);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Status {
     Ready,
+    /// Blocked at `s_barrier_wait` for barrier phase `phase`, the phase of the wave's own
+    /// preceding signal.
+    AtBarrier {
+        phase: u64,
+    },
     /// Executed `s_endpgm`.
     Exited,
 }

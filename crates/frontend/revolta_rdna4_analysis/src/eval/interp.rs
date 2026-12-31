@@ -9,6 +9,7 @@ use crate::ir::{InstrId, LoweredInstr, LoweredKernel};
 
 use super::EvalError;
 use super::arithm::{evaluate_bin_op, evaluate_dual_half, evaluate_ternary_op, evaluate_unary_op};
+use super::barrier::Barrier;
 use super::global::{ArrayDef, GlobalMemory};
 use super::launch::{WorkgroupLaunch, initialize_waves};
 use super::lds::Lds;
@@ -23,6 +24,7 @@ pub(crate) struct Interpreter<'a> {
     pub(super) global: GlobalMemory,
     pub(super) lds: Lds,
     pub(super) waves: IdVec<WaveId, WaveState>,
+    pub(super) barrier: Barrier,
     pub(super) graph: GraphBuilder,
 }
 
@@ -77,12 +79,14 @@ impl<'a> Interpreter<'a> {
             global,
             lds: Lds::new(lds_size),
             waves,
+            barrier: Barrier::default(),
             graph,
         })
     }
 
-    /// Run each ready wave until it exits; stop at the first instruction a wave cannot execute.
-    /// `kernel` must be the kernel `new` launched.
+    /// Run each ready wave until it exits or waits at the barrier, completing a barrier phase
+    /// once every wave that has not exited signaled; stop at the first instruction a wave cannot
+    /// execute. `kernel` must be the kernel `new` launched.
     pub(crate) fn run(&mut self, kernel: &LoweredKernel) -> Terminal {
         loop {
             if let Some(wave) = self.next_ready() {
@@ -90,7 +94,7 @@ impl<'a> Interpreter<'a> {
                 if let Err(error) = self.step(wave, kernel) {
                     return Terminal::Aborted { wave, pc, error };
                 }
-            } else {
+            } else if !self.fire_barrier() {
                 return Terminal::Completed;
             }
         }
@@ -113,9 +117,16 @@ impl<'a> Interpreter<'a> {
 
         match instruction {
             LoweredInstr::EndPgm => {
+                self.barrier_exit(wave)?;
                 self.record_exit(wave, pc);
                 self.waves[wave].status = Status::Exited;
                 return Ok(());
+            }
+            LoweredInstr::BarrierSignal => self.barrier_signal(wave)?,
+            LoweredInstr::BarrierWait => {
+                if !self.barrier_wait(wave)? {
+                    return Ok(()); // pc advances when the phase completes
+                }
             }
             LoweredInstr::MovScalar32 { .. }
             | LoweredInstr::ScalarOp32 { .. }
@@ -177,6 +188,8 @@ impl<'a> Interpreter<'a> {
             | LoweredInstr::ShiftScalar64 { .. }
             | LoweredInstr::ScalarCmp { .. }
             | LoweredInstr::DsStore { .. }
+            | LoweredInstr::BarrierSignal
+            | LoweredInstr::BarrierWait
             | LoweredInstr::WaitCnt { .. }
             | LoweredInstr::Nop
             | LoweredInstr::EndPgm => Err(EvalError::UnsupportedInstruction),
@@ -280,7 +293,7 @@ impl<'a> Interpreter<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::eval::{ArrayKind, Element};
+    use crate::eval::{ArrayKind, BarrierMisuse, Element};
     use crate::frontend::parse::parse_kernel;
     use crate::ir::{Sgpr, Vgpr};
     use crate::lower::lower_kernel;
@@ -609,6 +622,33 @@ mod tests {
 
         assert_eq!(vgpr(&interp, 31, 1).unwrap(), "in[63]");
         assert_eq!(vgpr(&interp, 31, 2), Err(pending));
+    }
+
+    /// How the copy kernel ends with `lines` in front of its `s_endpgm`.
+    fn end_with(lines: &[&str]) -> Terminal {
+        let lines = [lines, &["s_endpgm"]].concat();
+        run_kernel(&COPY.replace("s_endpgm", &lines.join("\n\t")), 64).0
+    }
+
+    #[test]
+    fn rejects_a_wave_that_does_not_signal_once_and_then_wait() {
+        let (signal, wait) = ("s_barrier_signal -1", "s_barrier_wait -1");
+        let aborted = |wave, pc, misuse| Terminal::Aborted {
+            wave: WaveId(wave),
+            pc: InstrId(pc),
+            error: EvalError::BarrierMisuse(misuse),
+        };
+
+        assert_eq!(end_with(&[signal, wait, signal, wait]), Terminal::Completed);
+        let twice = aborted(0, 7, BarrierMisuse::SignalTwice);
+        assert_eq!(end_with(&[signal, signal, wait]), twice);
+        let unsignaled = aborted(0, 6, BarrierMisuse::WaitWithoutSignal);
+        assert_eq!(end_with(&[wait]), unsignaled);
+        // The second wave passes its first wait once both signaled.
+        let again = aborted(1, 8, BarrierMisuse::WaitWithoutSignal);
+        assert_eq!(end_with(&[signal, wait, wait]), again);
+        let exits = aborted(0, 7, BarrierMisuse::SignalThenExit);
+        assert_eq!(end_with(&[signal]), exits);
     }
 
     #[test]
