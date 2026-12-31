@@ -38,6 +38,26 @@ pub enum Vop3Src {
     Inline(u32),
 }
 
+/// The source of a scalar ALU instruction: an SGPR or a constant whose 32 bits are the operand.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScalarSrc {
+    Sgpr(Sgpr),
+    Const(u32),
+}
+
+/// A 32-bit scalar ALU operation of two sources over words, with its effect on SCC.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScalarOp32 {
+    /// `SCC ? src0 : src1`; SCC is unchanged.
+    CSelectB32,
+}
+
+/// A scalar comparison of two words, which writes SCC.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScalarCmpOp {
+    GeU32,
+}
+
 /// The SGPRs a scalar load writes, one per 32 bits: an aligned tuple of four.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScalarLoadDst {
@@ -94,6 +114,17 @@ pub enum LoweredInstr {
         base: [Sgpr; 2],
         offset: u32,
     },
+    ScalarOp32 {
+        op: ScalarOp32,
+        dst: Sgpr,
+        src0: ScalarSrc,
+        src1: ScalarSrc,
+    },
+    ScalarCmp {
+        op: ScalarCmpOp,
+        src0: ScalarSrc,
+        src1: ScalarSrc,
+    },
     /// `dst = src0 op src1` in each lane.
     BinOp {
         op: BinOp,
@@ -122,6 +153,8 @@ impl LoweredInstr {
     pub fn name(&self) -> &'static str {
         match self {
             Self::ScalarLoad { .. } => "s_load",
+            Self::ScalarOp32 { .. } => "scalar op",
+            Self::ScalarCmp { .. } => "s_cmp",
             Self::BinOp { .. } => "vector op",
             Self::GlobalLoad { .. } => "global_load",
             Self::GlobalStore { .. } => "global_store",

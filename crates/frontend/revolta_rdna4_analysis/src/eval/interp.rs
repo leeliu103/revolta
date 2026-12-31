@@ -102,7 +102,9 @@ impl<'a> Interpreter<'a> {
                 self.waves[wave].status = Status::Exited;
                 return Ok(());
             }
-            LoweredInstr::WaitCnt { .. } => self.execute_scalar(wave, instruction)?,
+            LoweredInstr::ScalarOp32 { .. }
+            | LoweredInstr::ScalarCmp { .. }
+            | LoweredInstr::WaitCnt { .. } => self.execute_scalar(wave, instruction)?,
             // Every other instruction computes register values or accesses global memory.
             LoweredInstr::ScalarLoad { .. }
             | LoweredInstr::BinOp { .. }
@@ -131,9 +133,10 @@ impl<'a> Interpreter<'a> {
                 }
                 Ok(())
             }
-            LoweredInstr::WaitCnt { .. } | LoweredInstr::EndPgm => {
-                Err(EvalError::UnsupportedInstruction)
-            }
+            LoweredInstr::ScalarOp32 { .. }
+            | LoweredInstr::ScalarCmp { .. }
+            | LoweredInstr::WaitCnt { .. }
+            | LoweredInstr::EndPgm => Err(EvalError::UnsupportedInstruction),
         }
     }
 

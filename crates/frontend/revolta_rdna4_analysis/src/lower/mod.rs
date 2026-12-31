@@ -1,13 +1,14 @@
 //! Lowering parsed RDNA 4 assembly into typed instructions for symbolic execution.
 
+use std::f32::consts::FRAC_1_PI;
 use std::fmt;
 
 use id_collections::IdVec;
 
 use crate::frontend::ast::{Instruction, Kernel, Operand, RegFile};
 use crate::ir::{
-    self, GlobalAddress, GlobalLoadDst, GlobalStoreSrc, LoweredInstr, LoweredKernel, ScalarLoadDst,
-    Sgpr, Vgpr, Vop3Src,
+    self, GlobalAddress, GlobalLoadDst, GlobalStoreSrc, LoweredInstr, LoweredKernel, ScalarCmpOp,
+    ScalarLoadDst, ScalarSrc, Sgpr, Vgpr, Vop3Src,
 };
 
 #[derive(Debug, PartialEq, Eq)]
@@ -98,6 +99,8 @@ fn lower_instruction(instruction: &Instruction) -> Result<LoweredInstr, &'static
             base,
             offset,
         ),
+        ("s_cselect_b32", operands) => lower_scalar_op32(ir::ScalarOp32::CSelectB32, operands),
+        ("s_cmp_ge_u32", operands) => lower_scalar_cmp(ir::ScalarCmpOp::GeU32, operands),
         ("v_lshlrev_b32_e32", operands) => lower_bin_op(ir::BinOp::LShlRev32, operands),
         ("global_load_b32", [dst, vaddr, saddr]) => Ok(GlobalLoad {
             dst: GlobalLoadDst::B32(vgpr(dst).ok_or("expected one destination VGPR")?),
@@ -137,6 +140,58 @@ fn lower_scalar_load(
         // RDNA 4's SMEM IOFFSET is a signed 24-bit field.
         offset: immediate(offset, 0x7fffff).ok_or("expected a nonnegative 23-bit byte offset")?,
     })
+}
+
+/// Each source is a register or a constant.
+fn lower_scalar_op32(
+    op: ir::ScalarOp32,
+    operands: &[Operand],
+) -> Result<LoweredInstr, &'static str> {
+    let [dst, src0, src1] = operands else {
+        return Err("unsupported operand count");
+    };
+    let (src0, src1) = scalar_sources(src0, src1)?;
+    Ok(LoweredInstr::ScalarOp32 {
+        op,
+        dst: sgpr(dst).ok_or("expected one destination SGPR")?,
+        src0,
+        src1,
+    })
+}
+
+fn lower_scalar_cmp(op: ScalarCmpOp, operands: &[Operand]) -> Result<LoweredInstr, &'static str> {
+    let [src0, src1] = operands else {
+        return Err("unsupported operand count");
+    };
+    let (src0, src1) = scalar_sources(src0, src1)?;
+    Ok(LoweredInstr::ScalarCmp { op, src0, src1 })
+}
+
+/// A SOP2 or SOPC encoding holds at most one 32-bit literal.
+fn scalar_sources(src0: &Operand, src1: &Operand) -> Result<(ScalarSrc, ScalarSrc), &'static str> {
+    let src0 = scalar_source(src0).ok_or("expected an SGPR or a 32-bit constant first source")?;
+    let src1 = scalar_source(src1).ok_or("expected an SGPR or a 32-bit constant second source")?;
+    let literal = |src: ScalarSrc| matches!(src, ScalarSrc::Const(bits) if !is_inline(bits));
+    if literal(src0) && literal(src1) && src0 != src1 {
+        return Err("expected at most one 32-bit literal");
+    }
+    Ok((src0, src1))
+}
+
+/// Whether a 32-bit operand is one of RDNA 4's inline integer or float constants.
+fn is_inline(bits: u32) -> bool {
+    let integer = bits as i32;
+    (-16..=64).contains(&integer)
+        || [0.5f32, -0.5, 1.0, -1.0, 2.0, -2.0, 4.0, -4.0]
+            .iter()
+            .any(|value| value.to_bits() == bits)
+        || bits == (FRAC_1_PI / 2.0).to_bits()
+}
+
+fn scalar_source(operand: &Operand) -> Option<ScalarSrc> {
+    word(operand)
+        .map(ScalarSrc::Const)
+        .or_else(|| scalar_register(operand).map(ScalarSrc::Sgpr))
 }
 
 /// Each source is a register or a constant.
@@ -341,6 +396,32 @@ mod tests {
             instruction_error(&with("global_load_b32 v1, v0", "global_load_b32 v1")),
             (3, "global_load_b32".into(), "unsupported operand count")
         );
+    }
+
+    #[test]
+    fn lowers_an_unsigned_comparison_and_a_select_on_scc() {
+        let with = |line: &str| COPY.replace("v_lshlrev_b32_e32 v0, 2, v0", line);
+
+        let kernel = lower(&with("s_cmp_ge_u32 s9, s2")).unwrap();
+        let compare = ScalarCmp {
+            op: ir::ScalarCmpOp::GeU32,
+            src0: ScalarSrc::Sgpr(Sgpr(9)),
+            src1: ScalarSrc::Sgpr(Sgpr(2)),
+        };
+        assert_eq!(kernel.instructions.as_slice()[1], compare);
+
+        // A comparison has no destination.
+        let with_dst = instruction_error(&with("s_cmp_ge_u32 s2, s3, 0"));
+        let count = "unsupported operand count";
+        assert_eq!(with_dst, (1, "s_cmp_ge_u32".into(), count));
+
+        // Two different literals do not fit the encoding; inline constants do.
+        let literals = instruction_error(&with("s_cselect_b32 s2, 100, 200"));
+        let reason = "expected at most one 32-bit literal";
+        assert_eq!(literals, (1, "s_cselect_b32".into(), reason));
+        assert!(lower(&with("s_cselect_b32 s2, -1, 0")).is_ok());
+        // 0x3e22f983 is the inline float 1/(2*pi).
+        assert!(lower(&with("s_cselect_b32 s2, 0x3e22f983, 200")).is_ok());
     }
 
     #[test]

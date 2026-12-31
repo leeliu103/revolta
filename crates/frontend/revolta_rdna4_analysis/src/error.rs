@@ -8,7 +8,9 @@ use crate::ir::{Sgpr, Vgpr};
 pub enum EvalError {
     UninitializedSgpr(Sgpr),
     UninitializedVgpr { lane: usize, reg: Vgpr },
+    UninitializedScc,
     SymbolicWord { lane: usize },
+    SymbolicSgpr(Sgpr),
     PendingSgpr(Sgpr),
     PendingVgpr { lane: usize, reg: Vgpr },
     InvalidAddressRegister(Sgpr),
@@ -31,10 +33,18 @@ impl fmt::Display for EvalError {
             Self::UninitializedVgpr { lane, reg } => {
                 write!(f, "uninitialized vector register v{} in lane {lane}", reg.0)
             }
+            Self::UninitializedScc => write!(f, "uninitialized SCC"),
             Self::SymbolicWord { lane } => {
                 write!(
                     f,
                     "integer operand in lane {lane} must be a concrete 32-bit word"
+                )
+            }
+            Self::SymbolicSgpr(reg) => {
+                write!(
+                    f,
+                    "scalar register s{} must contain a concrete 32-bit word",
+                    reg.0
                 )
             }
             Self::PendingSgpr(reg) => write!(f, "scalar register s{} has a pending load", reg.0),
