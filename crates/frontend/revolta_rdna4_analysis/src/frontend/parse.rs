@@ -31,6 +31,10 @@ fn operand(text: &str) -> Option<Operand> {
     if let Some(value) = signed_integer(text) {
         return Some(Operand::Imm(value));
     }
+    if let Some(index) = text.strip_prefix("ttmp") {
+        let index = index.parse().ok().filter(|index| *index < 16)?;
+        return Some(Operand::Ttmp(index));
+    }
     let file = match text.chars().next()? {
         's' => RegFile::Scalar,
         'v' => RegFile::Vector,
@@ -200,13 +204,23 @@ mod tests {
     }
 
     #[test]
+    fn parses_a_trap_temporary_register() {
+        let shift = "v_lshlrev_b32_e32 v0, 2, v0";
+        let source = COPY.replace(shift, "v_mov_b32_e32 v1, ttmp9");
+        let kernel = parse_kernel(&source, "copy").unwrap();
+
+        let operands = [vgpr(1), Operand::Ttmp(9)];
+        assert_eq!(kernel.instructions[1], instr("v_mov_b32_e32", &operands));
+    }
+
+    #[test]
     fn rejects_what_it_cannot_represent() {
         let with_body =
             |body: &str| COPY.replace("\ts_endpgm\n", &format!("\t{body}\n\ts_endpgm\n"));
 
         assert_eq!(
-            parse_kernel(&with_body("s_mov_b32 s2, ttmp9"), "copy").unwrap_err(),
-            "unsupported operand \"ttmp9\" in \"s_mov_b32 s2, ttmp9\""
+            parse_kernel(&with_body("s_mov_b32 s2, ttmp16"), "copy").unwrap_err(),
+            "unsupported operand \"ttmp16\" in \"s_mov_b32 s2, ttmp16\""
         );
         assert_eq!(
             parse_kernel(&with_body(".long 0xbf9f0000"), "copy").unwrap_err(),

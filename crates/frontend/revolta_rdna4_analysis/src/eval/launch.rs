@@ -130,6 +130,10 @@ pub(crate) fn initialize_waves(
             registers.write_sgpr(Sgpr(kernarg_sgpr + 1), high)?;
         }
 
+        // gfx1201 hands over the workgroup's X in ttmp9, whichever IDs the descriptor enables.
+        let x = arena.int(i64::from(x));
+        registers.write_sgpr(Sgpr::TTMP9, x)?;
+
         // Initialize each lane's work-item index along X in v0.
         for lane in 0..LANES {
             let id = arena.int(i64::from(wave.0 * lanes + lane as u32));
@@ -156,7 +160,7 @@ fn reject_unsupported_inputs(descriptor: &BTreeMap<String, u64>) -> Result<(), E
             // Only the compatibility prologue reads it, as the offset of the dwords it loads.
             "user_sgpr_kernarg_preload_offset" => false,
             // gfx1201 passes the workgroup IDs in ttmp9 and ttmp7, not in SGPRs the descriptor
-            // assigns; no supported instruction reads a TTMP register.
+            // assigns.
             "system_sgpr_workgroup_id_x"
             | "system_sgpr_workgroup_id_y"
             | "system_sgpr_workgroup_id_z" => false,
@@ -231,6 +235,21 @@ mod tests {
                 reg: Vgpr(1)
             })
         );
+    }
+
+    #[test]
+    fn a_wave_starts_with_its_workgroups_x_in_ttmp9() {
+        let kernel = lower_kernel(&parse_kernel(COPY, "copy").unwrap()).unwrap();
+        let third = WorkgroupLaunch {
+            workgroup_id: (2, 0, 0),
+            grid_size: (3, 1, 1),
+            ..launch(32)
+        };
+        let mut arena = ExprArena::new();
+
+        let waves = initialize_waves(&kernel, &third, &mut arena).unwrap();
+        let x = waves[WaveId(0)].registers.read_sgpr(Sgpr::TTMP9).unwrap();
+        assert_eq!(arena.as_int_const(x), Some(2));
     }
 
     #[test]

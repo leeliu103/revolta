@@ -202,7 +202,15 @@ fn vop3_src(operand: &Operand) -> Option<Vop3Src> {
     word(operand)
         .map(Vop3Src::Inline)
         .or_else(|| vgpr(operand).map(Vop3Src::Vgpr))
-        .or_else(|| sgpr(operand).map(Vop3Src::Sgpr))
+        .or_else(|| scalar_register(operand).map(Vop3Src::Sgpr))
+}
+
+/// A scalar register an instruction reads: an SGPR or ttmp9.
+fn scalar_register(operand: &Operand) -> Option<Sgpr> {
+    match operand {
+        Operand::Ttmp(9) => Some(Sgpr::TTMP9),
+        _ => sgpr(operand),
+    }
 }
 
 /// A 32-bit literal is its bits; a negative one is an inline constant in two's complement.
@@ -333,5 +341,28 @@ mod tests {
             instruction_error(&with("global_load_b32 v1, v0", "global_load_b32 v1")),
             (3, "global_load_b32".into(), "unsupported operand count")
         );
+    }
+
+    #[test]
+    fn reads_ttmp9_and_writes_no_ttmp_register() {
+        let with = |line: &str| COPY.replace("v_lshlrev_b32_e32 v0, 2, v0", line);
+
+        let kernel = lower(&with("v_lshlrev_b32_e32 v1, ttmp9, v0")).unwrap();
+        let shift = BinOp {
+            op: ir::BinOp::LShlRev32,
+            dst: Vgpr(1),
+            src0: Vop3Src::Sgpr(Sgpr::TTMP9),
+            src1: Vop3Src::Vgpr(Vgpr(0)),
+        };
+        assert_eq!(kernel.instructions.as_slice()[1], shift);
+
+        // ttmp7 holds the workgroup's Y and Z, which are not modeled.
+        let source = "expected a VGPR, an SGPR or a constant first source";
+        let other = instruction_error(&with("v_lshlrev_b32_e32 v1, ttmp7, v0"));
+        assert_eq!(other, (1, "v_lshlrev_b32_e32".into(), source));
+
+        let written = instruction_error(&with("v_lshlrev_b32_e32 ttmp9, 2, v0"));
+        let destination = "expected one destination VGPR";
+        assert_eq!(written, (1, "v_lshlrev_b32_e32".into(), destination));
     }
 }

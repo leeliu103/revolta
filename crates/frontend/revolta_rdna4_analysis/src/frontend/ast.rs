@@ -34,6 +34,8 @@ pub enum Operand {
         first: u32,
         last: u32,
     },
+    /// A trap temporary register, `ttmp0` to `ttmp15`.
+    Ttmp(u8),
     /// An integer literal.
     Imm(i64),
 }
