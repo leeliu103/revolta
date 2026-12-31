@@ -6,6 +6,7 @@ use id_collections::id_type;
 use revolta_expr::arithmetic::convert;
 use revolta_expr::arithmetic::encoding::{self, FloatFormat};
 use revolta_expr::symbolic_full::{ExprArena, ExprId, IntegerRounding, Signedness, Type, Width};
+use revolta_graph::AsyncOpId;
 
 use crate::ir::{GlobalAddress, InstrId, Sgpr, Vgpr, Vop3Src};
 
@@ -43,6 +44,16 @@ pub(crate) struct WaveState {
     /// The destinations of each vector load `loadcnt` counts that no wait has completed, oldest
     /// first.
     pub load_in_flight: VecDeque<Vec<Vgpr>>,
+    /// Each DS instruction `dscnt` counts that no wait has completed, oldest first.
+    pub ds_in_flight: VecDeque<DsInFlight>,
+}
+
+/// A DS instruction in flight: its operation in the event graph and the destinations of a
+/// load; a store has none.
+#[derive(Debug)]
+pub(crate) struct DsInFlight {
+    pub op: AsyncOpId,
+    pub dst: Vec<Vgpr>,
 }
 
 impl WaveState {
@@ -54,6 +65,7 @@ impl WaveState {
             status: Status::Ready,
             km_in_flight: VecDeque::new(),
             load_in_flight: VecDeque::new(),
+            ds_in_flight: VecDeque::new(),
         }
     }
 }

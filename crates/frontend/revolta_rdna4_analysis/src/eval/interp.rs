@@ -252,6 +252,20 @@ impl<'a> Interpreter<'a> {
         }
     }
 
+    /// `s_wait_dscnt outstanding` at the wave's pc: every DS instruction but the last
+    /// `outstanding` completes, in issue order.
+    pub(super) fn wait_ds(&mut self, wave: WaveId, outstanding: usize) {
+        let state = &mut self.waves[wave];
+        let pc = state.pc;
+        let completed = state.ds_in_flight.len().saturating_sub(outstanding);
+        let mut ops = Vec::new();
+        for instruction in state.ds_in_flight.drain(..completed) {
+            state.registers.finish_vector_load(&instruction.dst);
+            ops.push(instruction.op);
+        }
+        self.record_ds_wait(wave, pc, outstanding, &ops);
+    }
+
     /// `s_wait_kmcnt outstanding`: every scalar load but the last `outstanding` completes, in
     /// issue order.
     pub(super) fn wait_km(&mut self, wave: WaveId, outstanding: usize) {

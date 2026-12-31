@@ -1,27 +1,35 @@
-//! DS instructions as the LDS performs them for one wave. Their data moves at issue.
+//! DS instructions as the LDS performs them for one wave: issued in order into the wave's
+//! `dscnt` queue, which `Interpreter::wait_ds` completes. Their data moves at issue.
 
 use std::collections::BTreeMap;
 
 use crate::ir::{DsStoreData, InstrId, LoweredInstr, Vgpr};
 
 use super::lds::{LdsLaneAccess, LdsRace};
-use super::wave::{LANES, WaveId};
+use super::wave::{DsInFlight, LANES, WaveId};
 use super::{EvalError, Interpreter};
 
 impl Interpreter<'_> {
-    /// Issue the DS instruction at `pc` for the lanes of `wave`. Its words enter the event graph
-    /// before any lane runs, so an access the run rejects still appears in the graph.
+    /// Issue the DS instruction at `pc` for the lanes of `wave`, in flight until a wait completes
+    /// it. Its words enter the event graph before any lane runs, so an access the run rejects
+    /// still appears in the graph.
     pub(super) fn execute_ds(
         &mut self,
         wave: WaveId,
         pc: InstrId,
         instruction: &LoweredInstr,
     ) -> Result<(), EvalError> {
-        self.record_ds_issue(wave, pc, instruction)?;
-        match *instruction {
-            LoweredInstr::DsStore { addr, offset, data } => self.ds_store(wave, addr, offset, data),
+        let op = self.record_ds_issue(wave, pc, instruction)?;
+        let dst = match *instruction {
+            LoweredInstr::DsStore { addr, offset, data } => {
+                self.ds_store(wave, addr, offset, data)?;
+                Vec::new()
+            }
             _ => unreachable!("only DS instructions are issued to the LDS"),
-        }
+        };
+        let instruction = DsInFlight { op, dst };
+        self.waves[wave].ds_in_flight.push_back(instruction);
+        Ok(())
     }
 
     /// `lane`'s byte address: its address VGPR plus `offset`.
@@ -140,6 +148,35 @@ mod tests {
         let issue = "op a0 ds issuer=t1 pc8 issue=e0 complete=- tracking=[] effects=128";
         assert!(dump.contains(issue));
         assert!(dump.contains("e1 a0 pc8 write ordinary shared by t1 [0x0,+4)"));
+    }
+
+    #[test]
+    fn a_wait_on_dscnt_completes_the_stores_in_flight() {
+        let store = "ds_store_b128 v1, v[4:7]";
+        let stores = [&SLOTS[..], &[store, store]].concat();
+        let in_flight = |wait: &str| {
+            let waited = run(&[&stores[..], &[wait]].concat()).unwrap();
+            waited.waves[WAVE].ds_in_flight.len()
+        };
+
+        // A wait leaves at most its count in flight, the youngest.
+        assert_eq!(in_flight("s_wait_dscnt 0x1"), 1);
+        assert_eq!(in_flight("s_wait_dscnt 0x0"), 0);
+    }
+
+    #[test]
+    fn records_the_wait_that_completes_a_store() {
+        let lines = [
+            &SLOTS[..],
+            &["ds_store_b128 v1, v[4:7]", "s_wait_dscnt 0x0"],
+        ]
+        .concat();
+        let interp = run(&lines).unwrap();
+        let dump = interp.finish(revolta_graph::Terminal::Completed).0.dump();
+
+        let issue = "op a0 ds issuer=t1 pc8 issue=e0 complete=e129 tracking=[g0] effects=128";
+        assert!(dump.contains(issue));
+        assert!(dump.contains(r#"object o0 wait-groups t1 family="s_wait_dscnt""#));
     }
 
     #[test]

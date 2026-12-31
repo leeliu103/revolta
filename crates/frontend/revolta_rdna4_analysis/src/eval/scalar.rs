@@ -143,7 +143,11 @@ impl Interpreter<'_> {
                 self.waves[wave].registers.write_scc(scc);
                 Ok(())
             }
-            LoweredInstr::WaitCnt { loadcnt, kmcnt } => {
+            LoweredInstr::WaitCnt {
+                loadcnt,
+                dscnt,
+                kmcnt,
+            } => {
                 // LLVM assumes scalar loads return out of order, so only kmcnt 0 says which are
                 // ready; a partial wait with one in flight is not modeled.
                 let scalar_load_in_flight = !self.waves[wave].km_in_flight.is_empty();
@@ -153,6 +157,9 @@ impl Interpreter<'_> {
 
                 if let Some(outstanding) = loadcnt {
                     self.wait_load(wave, usize::from(*outstanding));
+                }
+                if let Some(outstanding) = dscnt {
+                    self.wait_ds(wave, usize::from(*outstanding));
                 }
                 if let Some(outstanding) = kmcnt {
                     self.wait_km(wave, usize::from(*outstanding));

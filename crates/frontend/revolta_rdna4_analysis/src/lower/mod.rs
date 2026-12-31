@@ -180,13 +180,20 @@ fn lower_instruction(instruction: &Instruction) -> Result<LoweredInstr, &'static
             offset: lds_offset(offset)?,
             data: DsStoreData::B128(vgprs(data).ok_or("expected a four-VGPR data source")?),
         }),
-        // RDNA 4's S_WAIT_LOADCNT reads SIMM16[5:0] and S_WAIT_KMCNT reads SIMM16[4:0].
+        // RDNA 4's S_WAIT_LOADCNT and S_WAIT_DSCNT read SIMM16[5:0], S_WAIT_KMCNT SIMM16[4:0].
         ("s_wait_loadcnt", [count]) => Ok(WaitCnt {
             loadcnt: Some(wait_count(count, 63)?),
+            dscnt: None,
+            kmcnt: None,
+        }),
+        ("s_wait_dscnt", [count]) => Ok(WaitCnt {
+            loadcnt: None,
+            dscnt: Some(wait_count(count, 63)?),
             kmcnt: None,
         }),
         ("s_wait_kmcnt", [count]) => Ok(WaitCnt {
             loadcnt: None,
+            dscnt: None,
             kmcnt: Some(wait_count(count, 31)?),
         }),
         // RDNA 4's S_CLAUSE holds the clause's length less one in SIMM16[5:0]. Grouping the
@@ -203,7 +210,7 @@ fn lower_instruction(instruction: &Instruction) -> Result<LoweredInstr, &'static
             "s_load_b64" | "s_load_b128" | "s_mov_b32" | "s_abs_i32" | "s_cvt_f32_u32"
             | "s_cvt_u32_f32" | "v_s_rcp_f32" | "s_mul_f32" | "s_add_nc_u64" | "global_load_b32"
             | "global_store_b32" | "buffer_load_b128" | "ds_store_b128" | "s_wait_loadcnt"
-            | "s_wait_kmcnt" | "s_clause" | "s_endpgm",
+            | "s_wait_dscnt" | "s_wait_kmcnt" | "s_clause" | "s_endpgm",
             _,
         ) => Err("unsupported operand count"),
         _ => Err(UNKNOWN_OPCODE),
@@ -627,6 +634,7 @@ mod tests {
                 },
                 WaitCnt {
                     loadcnt: None,
+                    dscnt: None,
                     kmcnt: Some(0),
                 },
                 GlobalLoad {
@@ -638,6 +646,7 @@ mod tests {
                 },
                 WaitCnt {
                     loadcnt: Some(0),
+                    dscnt: None,
                     kmcnt: None,
                 },
                 GlobalStore {

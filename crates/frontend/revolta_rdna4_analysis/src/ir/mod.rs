@@ -368,6 +368,7 @@ pub enum LoweredInstr {
     /// An omitted counter is unconstrained, not an implicit wait for zero.
     WaitCnt {
         loadcnt: Option<u8>,
+        dscnt: Option<u8>,
         kmcnt: Option<u8>,
     },
     /// A hint to the hardware or a wait for a hazard, which execution does not model.
