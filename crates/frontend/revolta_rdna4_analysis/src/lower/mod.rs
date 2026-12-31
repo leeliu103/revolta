@@ -175,6 +175,12 @@ fn lower_instruction(instruction: &Instruction) -> Result<LoweredInstr, &'static
             loadcnt: None,
             kmcnt: Some(wait_count(count, 31)?),
         }),
+        // RDNA 4's S_CLAUSE holds the clause's length less one in SIMM16[5:0]. Grouping the
+        // memory instructions behind it changes no modeled state.
+        ("s_clause", [length]) => {
+            immediate(length, 63).ok_or("expected a clause length from 0 to 63")?;
+            Ok(Nop)
+        }
         // A delay hint names a dependency between ALU instructions and an ALU wait waits out a
         // hazard: neither changes modeled state.
         ("s_delay_alu" | "s_wait_alu", []) => Ok(Nop),
@@ -182,7 +188,7 @@ fn lower_instruction(instruction: &Instruction) -> Result<LoweredInstr, &'static
         (
             "s_load_b64" | "s_load_b128" | "s_mov_b32" | "s_abs_i32" | "s_cvt_f32_u32"
             | "s_cvt_u32_f32" | "v_s_rcp_f32" | "s_mul_f32" | "s_add_nc_u64" | "global_load_b32"
-            | "global_store_b32" | "s_wait_loadcnt" | "s_wait_kmcnt" | "s_endpgm",
+            | "global_store_b32" | "s_wait_loadcnt" | "s_wait_kmcnt" | "s_clause" | "s_endpgm",
             _,
         ) => Err("unsupported operand count"),
         _ => Err(UNKNOWN_OPCODE),
@@ -548,6 +554,14 @@ mod tests {
                 2,
                 "s_wait_kmcnt".into(),
                 "unsupported wait counter or value"
+            )
+        );
+        assert_eq!(
+            instruction_error(&with("s_wait_kmcnt 0x0", "s_clause 0x40")),
+            (
+                2,
+                "s_clause".into(),
+                "expected a clause length from 0 to 63"
             )
         );
         assert_eq!(
