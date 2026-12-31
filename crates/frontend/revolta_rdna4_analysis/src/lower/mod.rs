@@ -155,6 +155,9 @@ fn lower_instruction(instruction: &Instruction) -> Result<LoweredInstr, &'static
             loadcnt: None,
             kmcnt: Some(wait_count(count, 31)?),
         }),
+        // A delay hint names a dependency between ALU instructions and an ALU wait waits out a
+        // hazard: neither changes modeled state.
+        ("s_delay_alu" | "s_wait_alu", []) => Ok(Nop),
         ("s_endpgm", []) => Ok(EndPgm),
         (
             "s_load_b128" | "s_abs_i32" | "s_cvt_f32_u32" | "s_cvt_u32_f32" | "v_s_rcp_f32"

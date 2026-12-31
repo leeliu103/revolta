@@ -95,6 +95,10 @@ pub fn parse_kernel(source: &str, name: &str) -> Result<Kernel, String> {
         if opcode.starts_with('.') || line.ends_with(':') {
             return Err(format!("unsupported statement {line:?}"));
         }
+        // A delay hint and the counters of an ALU wait change no modeled state, so these
+        // operands are not read.
+        let unread = matches!(opcode, "s_delay_alu" | "s_wait_alu");
+        let rest = if unread { "" } else { rest };
 
         if rest.contains(',') && rest.split(',').any(|piece| piece.trim().is_empty()) {
             return Err(format!("empty operand in {line:?}"));

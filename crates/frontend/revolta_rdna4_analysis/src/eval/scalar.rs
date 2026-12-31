@@ -1,6 +1,6 @@
-//! Scalar instructions (memory, ALU operations, comparisons and waits) for a wave, as another
-//! `impl Interpreter`. The integer ALU operates on concrete words, the float operations on
-//! reals.
+//! Scalar instructions (memory, ALU operations, comparisons, no-ops and waits) for a wave, as
+//! another `impl Interpreter`. The integer ALU operates on concrete words, the float operations
+//! on reals.
 
 use revolta_expr::symbolic_full::{ExprId, Real, Type, Width};
 
@@ -129,6 +129,7 @@ impl Interpreter<'_> {
                 }
                 Ok(())
             }
+            LoweredInstr::Nop => Ok(()),
             _ => Err(EvalError::UnsupportedInstruction),
         }
     }

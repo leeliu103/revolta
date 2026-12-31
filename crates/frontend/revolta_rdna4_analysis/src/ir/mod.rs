@@ -227,6 +227,8 @@ pub enum LoweredInstr {
         loadcnt: Option<u8>,
         kmcnt: Option<u8>,
     },
+    /// A hint to the hardware or a wait for a hazard, which execution does not model.
+    Nop,
     EndPgm,
 }
 
@@ -245,6 +247,7 @@ impl LoweredInstr {
             Self::GlobalLoad { .. } => "global_load",
             Self::GlobalStore { .. } => "global_store",
             Self::WaitCnt { .. } => "s_wait",
+            Self::Nop => "s_nop",
             Self::EndPgm => "s_endpgm",
         }
     }

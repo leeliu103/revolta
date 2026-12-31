@@ -107,7 +107,8 @@ impl<'a> Interpreter<'a> {
             | LoweredInstr::ScalarUnaryF32 { .. }
             | LoweredInstr::ScalarMulF32 { .. }
             | LoweredInstr::ScalarCmp { .. }
-            | LoweredInstr::WaitCnt { .. } => self.execute_scalar(wave, instruction)?,
+            | LoweredInstr::WaitCnt { .. }
+            | LoweredInstr::Nop => self.execute_scalar(wave, instruction)?,
             // Every other instruction computes register values or accesses global memory.
             LoweredInstr::ScalarLoad { .. }
             | LoweredInstr::BinOp { .. }
@@ -144,6 +145,7 @@ impl<'a> Interpreter<'a> {
             | LoweredInstr::ScalarMulF32 { .. }
             | LoweredInstr::ScalarCmp { .. }
             | LoweredInstr::WaitCnt { .. }
+            | LoweredInstr::Nop
             | LoweredInstr::EndPgm => Err(EvalError::UnsupportedInstruction),
         }
     }
@@ -297,6 +299,19 @@ mod tests {
 
         assert_eq!(terminal, Terminal::Completed);
         assert_eq!(elements, expected);
+    }
+
+    #[test]
+    fn a_hint_or_a_hazard_wait_changes_no_output() {
+        let load = "global_load_b32 v1, v0, s[0:1]";
+        let hints = [
+            "s_delay_alu instid0(VALU_DEP_1) | instskip(NEXT) | instid1(VALU_DEP_1)",
+            "s_wait_alu depctr_sa_sdst(0)",
+        ];
+        for hint in hints {
+            let hinted = COPY.replace(load, &format!("{hint}\n\t{load}"));
+            assert_eq!(run_kernel(&hinted, 64), run_kernel(COPY, 64), "{hint}");
+        }
     }
 
     #[test]
