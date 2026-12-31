@@ -93,12 +93,19 @@ impl Spec {
         Ok(())
     }
 
-    pub(crate) fn unfold(
+    /// The spec at the elements `kernel` wrote.
+    pub(crate) fn unfold_at(
         &self,
-        sample: u64,
+        kernel: &SymbolicOutputs,
         lowering: Lowering,
     ) -> Result<SymbolicOutputs, SpecError> {
-        Ok(revolta_spec::unfold(&self.outputs, &self.env, sample)?.lower_as(lowering)?)
+        let written = kernel.outputs.iter().map(|(array, elements)| {
+            let indices = elements.iter().map(|&(index, _)| index);
+            (array.clone(), indices.collect())
+        });
+        let written: Vec<(String, Vec<u64>)> = written.collect();
+
+        Ok(revolta_spec::unfold_at(&self.outputs, &self.env, &written)?.lower_as(lowering)?)
     }
 }
 

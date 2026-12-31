@@ -149,11 +149,8 @@ impl Backend for CanonicalBackend {
             .map(|(_, elements)| elements.len() as u64)
             .sum();
 
-        let (baseline, unfold) = timed(|| spec.unfold(options.sample, Self::LOWERING));
-        let baseline = baseline.map_err(CanonicalSolveError::Spec)?;
-
-        // Temporarily truncate `kernel.outputs` to match the sampled spec prefix without cloning
-        // the expression arena, then restore the full output list afterward.
+        // Temporarily truncate `kernel.outputs` to the sampled prefix, where the spec is then
+        // unfolded, without cloning the expression arena, and restore the full list afterward.
         let saved_outputs = (options.sample > 0).then(|| {
             let original = kernel.outputs.clone();
 
@@ -166,14 +163,19 @@ impl Backend for CanonicalBackend {
             original
         });
 
-        let checked =
-            check_symbolic_outputs(kernel, &baseline, arrays, options, Some(total_elements));
+        let (baseline, unfold) = timed(|| spec.unfold_at(kernel, Self::LOWERING));
+        let checked = baseline
+            .map_err(CanonicalSolveError::Spec)
+            .and_then(|baseline| {
+                check_symbolic_outputs(kernel, &baseline, arrays, options, Some(total_elements))
+                    .map_err(CanonicalSolveError::Check)
+            });
 
         if let Some(original) = saved_outputs {
             kernel.outputs = original;
         }
 
-        let (coverage, equiv_report, rewrite) = checked.map_err(CanonicalSolveError::Check)?;
+        let (coverage, equiv_report, rewrite) = checked?;
         let prep_times = PrepTimes { unfold, rewrite };
 
         Ok(CanonicalSolution {

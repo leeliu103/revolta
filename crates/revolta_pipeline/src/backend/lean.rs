@@ -122,7 +122,7 @@ impl Backend for LeanBackend {
         spec: &Spec,
     ) -> Result<LeanSolution, LeanSolveError> {
         let spec_outputs = spec
-            .unfold(0, Self::LOWERING)
+            .unfold_at(kernel, Self::LOWERING)
             .map_err(LeanSolveError::Spec)?;
 
         let module = to_lean(
