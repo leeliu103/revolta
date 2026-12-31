@@ -138,6 +138,7 @@ impl Interpreter<'_> {
                 let a = self.read_scalar_word(wave, *src0)?;
                 let b = self.read_scalar_word(wave, *src1)?;
                 let scc = match op {
+                    ScalarCmpOp::LgU32 => a != b,
                     ScalarCmpOp::GeU32 => a >= b,
                 };
                 self.waves[wave].registers.write_scc(scc);
@@ -288,6 +289,7 @@ fn scalar_op32(
             let (a, b) = (a as i32, b as i32);
             (a.min(b) as u32, Some(a < b))
         }
+        ScalarOp32::MinU32 => (a.min(b), Some(a < b)),
         ScalarOp32::AndB32 => scc_if_nonzero(a & b),
         ScalarOp32::XorB32 => scc_if_nonzero(a ^ b),
         ScalarOp32::LShlB32 => scc_if_nonzero(a << (b & 31)),
@@ -473,6 +475,33 @@ mod tests {
         assert_eq!(minimum(-1, 8), (-1, Some(true)));
         assert_eq!(minimum(9, 8), (8, Some(false)));
         assert_eq!(minimum(8, 8), (8, Some(false)));
+    }
+
+    #[test]
+    fn takes_the_unsigned_minimum_of_two_words() {
+        let registers = WaveRegisters::default();
+        let minimum = |a, b| scalar_op32(&registers, ScalarOp32::MinU32, a, b).unwrap();
+
+        // 0xffff_ffff is the larger word; SCC is whether the first source is the smaller one.
+        assert_eq!(minimum(u32::MAX, 5), (5, Some(false)));
+        assert_eq!(minimum(4, 5), (4, Some(true)));
+        assert_eq!(minimum(5, 5), (5, Some(false)));
+    }
+
+    #[test]
+    fn a_comparison_for_inequality_sets_scc_when_the_words_differ() {
+        let lines = ["s_cmp_lg_u32 6, 8", "s_cmp_lg_u32 6, 6"];
+        let kernel = lower(&COPY.replace("v_lshlrev_b32_e32 v0, 2, v0", &lines.join("\n\t")));
+        let kernarg = kernarg();
+        let mut interp = interpreter(&kernel, &LAUNCH, &kernarg);
+        let scc = kernel.instructions.as_slice()[1..=lines.len()]
+            .iter()
+            .map(|instruction| {
+                interp.execute_scalar(WAVE, instruction).unwrap();
+                interp.waves[WAVE].registers.read_scc()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(scc, [Ok(true), Ok(false)]);
     }
 
     #[test]

@@ -119,6 +119,7 @@ fn lower_instruction(instruction: &Instruction) -> Result<LoweredInstr, &'static
         ("s_mul_i32", operands) => lower_scalar_op32(ir::ScalarOp32::MulI32, operands),
         ("s_mul_hi_u32", operands) => lower_scalar_op32(ir::ScalarOp32::MulHiU32, operands),
         ("s_min_i32", operands) => lower_scalar_op32(ir::ScalarOp32::MinI32, operands),
+        ("s_min_u32", operands) => lower_scalar_op32(ir::ScalarOp32::MinU32, operands),
         ("s_and_b32", operands) => lower_scalar_op32(ir::ScalarOp32::AndB32, operands),
         ("s_xor_b32", operands) => lower_scalar_op32(ir::ScalarOp32::XorB32, operands),
         ("s_lshl_b32", operands) => lower_scalar_op32(ir::ScalarOp32::LShlB32, operands),
@@ -153,6 +154,7 @@ fn lower_instruction(instruction: &Instruction) -> Result<LoweredInstr, &'static
             })
         }
         ("s_lshl_b64", operands) => lower_scalar_shift64(ir::ScalarShift64::LShlB64, operands),
+        ("s_cmp_lg_u32", operands) => lower_scalar_cmp(ir::ScalarCmpOp::LgU32, operands),
         ("s_cmp_ge_u32", operands) => lower_scalar_cmp(ir::ScalarCmpOp::GeU32, operands),
         ("v_and_b32_e32", operands) => lower_bin_op(ir::BinOp::And32, operands),
         ("v_or_b32_e32", operands) => lower_bin_op(ir::BinOp::Or32, operands),
@@ -1060,6 +1062,27 @@ mod tests {
         let two_sources = instruction_error(&with("s_abs_i32 s9, s15, s14"));
         let count = "unsupported operand count";
         assert_eq!(two_sources, (1, "s_abs_i32".into(), count));
+    }
+
+    #[test]
+    fn lowers_an_unsigned_minimum_and_a_comparison_for_inequality() {
+        let with = |line: &str| COPY.replace("v_lshlrev_b32_e32 v0, 2, v0", line);
+        let lowered = |line: &str| lower(&with(line)).unwrap().instructions.as_slice()[1].clone();
+
+        let minimum = ScalarOp32 {
+            op: ir::ScalarOp32::MinU32,
+            dst: Sgpr(0),
+            src0: ScalarSrc::Sgpr(Sgpr(9)),
+            src1: ScalarSrc::Const(5),
+        };
+        assert_eq!(lowered("s_min_u32 s0, s9, 5"), minimum);
+
+        let compare = ScalarCmp {
+            op: ir::ScalarCmpOp::LgU32,
+            src0: ScalarSrc::Sgpr(Sgpr(9)),
+            src1: ScalarSrc::Const(8),
+        };
+        assert_eq!(lowered("s_cmp_lg_u32 s9, 8"), compare);
     }
 
     #[test]

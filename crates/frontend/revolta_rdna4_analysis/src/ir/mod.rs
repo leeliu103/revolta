@@ -68,6 +68,8 @@ pub enum ScalarOp32 {
     MulHiU32,
     /// Signed minimum; SCC is whether src0 < src1.
     MinI32,
+    /// Unsigned minimum; SCC is whether src0 < src1.
+    MinU32,
     /// SCC is whether the result is nonzero, as for every op below.
     AndB32,
     XorB32,
@@ -110,6 +112,7 @@ pub enum ScalarShift64 {
 /// A scalar comparison of two words, which writes SCC.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScalarCmpOp {
+    LgU32,
     GeU32,
 }
 
